@@ -28,17 +28,22 @@
 
 ## Быстрый старт
 
-1. Скачайте `TableViewer.exe` (или `.zip` + `SHA256SUMS.txt`) из релиза v1.0.0.
-2. Запустите .exe. Установка не требуется.
+1. Скачайте из релиза v1.0.0 установщик `TableViewer-Setup-1.0.0.exe`
+   (ставит программу в `%LOCALAPPDATA%\Programs\TableViewer` без прав администратора,
+   опционально создаёт ярлык и сопоставляет форматы файлов с TableViewer) —
+   или портативный `TableViewer.exe` (или `.zip` + `SHA256SUMS.txt`), установка не требуется.
+2. Запустите установщик или сам .exe.
 3. Перетащите файлы в окно, откройте через **Файл → Открыть** (`Ctrl+O`) или запустите так:
 
 ```bat
 TableViewer.exe "D:\Презентации\отчёт.pptx" "D:\Документы\readme.pdf"
 ```
 
-Для ассоциации форматов с приложением: правый клик на файле →
+Для ассоциации форматов при портативном запуске: правый клик на файле →
 «Открыть с помощью» → «Выбрать другое приложение» → `TableViewer.exe`
-(при необходимости — «Всегда»). Несколько аргументов открываются несколькими вкладками.
+(при необходимости — «Всегда»). Установщик делает это сам (галочка
+«Ассоциации файлов» на этапе задач). Несколько аргументов командной
+строки открываются несколькими вкладками.
 
 Проверка скачанного файла (PowerShell):
 
@@ -127,7 +132,7 @@ python build_exe.py   # dist/TableViewer (без расширения вне Win
 pyinstaller --onefile --windowed --clean --noconfirm ^
   --name TableViewer --paths src ^
   --icon assets\tableviewer.ico --version-file version_info.txt ^
-  --collect-all fitz --collect-all pymupdf ^
+  --collect-all pymupdf ^
   --hidden-import tableviewer.app --hidden-import tableviewer.main_window ^
   --hidden-import pptx --hidden-import docx --hidden-import openpyxl --hidden-import PIL ^
   main.py
@@ -143,6 +148,20 @@ pyinstaller --onefile --windowed --clean --noconfirm ^
 - CLI проверки после сборки: `TableViewer.exe --help`, `--version`,
   `--self-check` (импорты PySide6/PyMuPDF/pptx/docx/openpyxl/Pillow).
 
+#### Установщик (Inno Setup)
+
+```bat
+choco install innosetup -y
+iscc /DAppVersion=1.0.0 packaging\TableViewer.iss
+:: результат: dist\installer\TableViewer-Setup-1.0.0.exe
+```
+
+Скрипт — [`packaging/TableViewer.iss`](packaging/TableViewer.iss): per-user
+установка без администратора, ярлыки в меню «Пуск»/на рабочем столе
+(опционально), регистрация ассоциаций форматов в HKCU и удаление через
+«Программы и компоненты». В релизе workflow собирает установщик тем же
+скриптом и прикрепляет его ассетом рядом с портативным .exe.
+
 ### Тесты и линтер
 
 ```bash
@@ -151,7 +170,8 @@ python -m compileall -q src tests main.py build_exe.py scripts
 ruff check src tests main.py build_exe.py scripts
 ```
 
-Дымовой набор (19 тестов) проверяет версии/CLI, отсутствие API печати,
+Дымовой набор (20 тестов) проверяет версии/CLI, отсутствие API печати,
+консистентность скрипта установщика и workflow,
 загрузчики TXT/CSV(CP1251)/MD/RTF/PDF/PNG/CBZ, встроенные парсеры
 DOCX/ODT/PPTX/XLSX, сквозное открытие PPTX, настройки, очистку кэша
 `%TEMP%\SumatraCombain` и открытие файла в главном окне без дисплея.
@@ -168,6 +188,7 @@ DOCX/ODT/PPTX/XLSX, сквозное открытие PPTX, настройки, 
 ├── pyproject.toml              # метаданные пакета, конфиг ruff
 ├── assets/                     # иконка (.ico/.png/.svg), скриншот
 ├── scripts/make_icon.py        # генерация иконки из векторной идеи
+├── packaging/TableViewer.iss   # Inno Setup: установщик TableViewer-Setup-<версия>.exe
 ├── src/tableviewer/
 │   ├── __init__.py             # __version__ = "1.0.0" (без импорта Qt)
 │   ├── __main__.py             # --help/--version/--self-check до GUI
@@ -192,14 +213,15 @@ Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml)
 
 1. Устанавливает зависимости, проверяет, что тег совпадает с версией пакета,
    гоняет `compileall`, `ruff` и smoke-тесты.
-2. Собирает `TableViewer.exe` (`--onefile --windowed`, иконка, version-info 1.0.0.0).
-3. Проверяет артефакт: существует, не пустой (>1 МБ), FileVersion =
+2. Собирает `TableViewer.exe` (`--onefile --windowed`, иконка, version-info 1.0.0.0)
+   и установщик `TableViewer-Setup-<версия>.exe` (Inno Setup, `packaging/TableViewer.iss`).
+3. Проверяет артефакты: существуют, не пустые (>1 МБ), FileVersion =
    `<версия>.0` (для v1.0.0 — `1.0.0.0`), запускает `--version`, `--help`,
    `--self-check` замороженного .exe и требует код выхода 0.
 4. Складывает в `dist` архив `TableViewer-<тег>-windows-x64.zip` (.exe + README)
-   и `SHA256SUMS.txt`, загружает их как workflow-артефакт и публикует
+   и `SHA256SUMS.txt` (включая установщик), загружает их как workflow-артефакт и публикует
    GitHub Release через `gh release create` / `gh release upload`
-   с правами `contents: write`, прикрепляя `.exe`, `.zip` и `SHA256SUMS.txt`
+   с правами `contents: write`, прикрепляя `.exe`, установщик, `.zip` и `SHA256SUMS.txt`
    (после загрузки workflow проверяет состав ассетов релиза и падает,
    если хоть одного файла нет). При ручном запуске с несуществующим
    тегом `gh release create` создаст тег на выбранном коммите.

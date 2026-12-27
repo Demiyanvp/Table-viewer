@@ -122,12 +122,49 @@ jobs:
             throw "PyInstaller build failed with exit code $buildCode (see annotations above)"
           }
 
+      - name: Build Inno Setup installer
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
+          $iscc = $null
+          $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+          if ($cmd) { $iscc = $cmd.Source }
+          if (-not $iscc) {
+            foreach ($candidate in @("$env:ProgramFiles\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+              if (Test-Path -LiteralPath $candidate) { $iscc = $candidate; break }
+            }
+          }
+          if (-not $iscc) { throw "ISCC.exe (Inno Setup) not found after choco install" }
+          Write-Host "ISCC: $iscc"
+          New-Item -ItemType Directory -Force -Path 'build' | Out-Null
+          & $iscc "/DAppVersion=$env:RELEASE_VERSION" 'packaging\TableViewer.iss' *> 'build\iscc-output.log'
+          $isccCode = $LASTEXITCODE
+          Get-Content -LiteralPath 'build\iscc-output.log'
+          if ($isccCode -ne 0) {
+            Write-Host "::error title=Inno Setup failed::ISCC exited with code $isccCode"
+            Get-Content -LiteralPath 'build\iscc-output.log' -Tail 40 | ForEach-Object {
+              $line = ($_ -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A')
+              Write-Host "::error title=Inno Setup tail::$line"
+            }
+            throw "Inno Setup compilation failed with exit code $isccCode (see annotations above)"
+          }
+          $setup = "dist\installer\TableViewer-Setup-$env:RELEASE_VERSION.exe"
+          if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not found: $setup" }
+          $setupItem = Get-Item -LiteralPath $setup
+          Write-Host "Installer: $($setupItem.FullName) ($($setupItem.Length) bytes)"
+          if ($setupItem.Length -lt 1MB) { throw "Installer is suspiciously small: $($setupItem.Length) bytes" }
+
       - name: Upload PyInstaller output log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: pyinstaller-output-${{ github.run_id }}
-          path: build/pyinstaller-output.log
+          path: |
+            build/pyinstaller-output.log
+            build/iscc-output.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -157,17 +194,30 @@ jobs:
             $proc = Start-Process -FilePath $exe -ArgumentList $arg -Wait -PassThru
             if ($proc.ExitCode -ne 0) { throw "Frozen exe failed on $arg with exit code $($proc.ExitCode)" }
           }
+
+          $setup = "dist\installer\TableViewer-Setup-$env:EXPECTED_VERSION.exe"
+          if (-not (Test-Path -LiteralPath $setup)) { throw "Installer artifact not found: $setup" }
+          $setupItem = Get-Item -LiteralPath $setup
+          Write-Host "Installer: $($setupItem.FullName) ($($setupItem.Length) bytes)"
+          if ($setupItem.Length -lt 1MB) { throw "Installer is suspiciously small: $($setupItem.Length) bytes" }
+          $setupVi = $setupItem.VersionInfo
+          Write-Host "Setup ProductName=$($setupVi.ProductName) ProductVersion=$($setupVi.ProductVersion)"
+          if ($setupVi.ProductVersion -and ("$($setupVi.ProductVersion)" -notlike "$env:EXPECTED_VERSION*")) {
+            throw "Setup ProductVersion mismatch: expected prefix $env:EXPECTED_VERSION, got '$($setupVi.ProductVersion)'."
+          }
           Write-Host "Artifact verification OK"
 
       - name: Package ZIP archive and SHA256 checksums
         shell: pwsh
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           $zip = "dist\TableViewer-$env:RELEASE_TAG-windows-x64.zip"
+          $setup = "dist\installer\TableViewer-Setup-$env:RELEASE_VERSION.exe"
           Compress-Archive -LiteralPath @('dist\TableViewer.exe', 'README.md') -DestinationPath $zip -Force
 
-          $sums = foreach ($file in @('dist\TableViewer.exe', $zip)) {
+          $sums = foreach ($file in @('dist\TableViewer.exe', $setup, $zip)) {
             $item = Get-Item -LiteralPath $file
             if ($item.Length -eq 0) { throw "Empty package file: $file" }
             $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -175,7 +225,7 @@ jobs:
           }
           $sums | Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Encoding utf8
           Get-Content -LiteralPath 'dist\SHA256SUMS.txt'
-          Get-ChildItem -LiteralPath 'dist' | Format-Table Name, Length
+          Get-ChildItem -LiteralPath 'dist' -Recurse -File | Format-Table FullName, Length
 
           $summary = @(
             "## TableViewer $env:RELEASE_TAG",
@@ -183,9 +233,9 @@ jobs:
             "| File | Size (bytes) |",
             "| --- | ---: |"
           )
-          foreach ($name in @('TableViewer.exe', (Split-Path -Leaf $zip), 'SHA256SUMS.txt')) {
-            $len = (Get-Item -LiteralPath (Join-Path 'dist' $name)).Length
-            $summary += "| $name | $len |"
+          foreach ($path in @('dist\TableViewer.exe', $setup, $zip, 'dist\SHA256SUMS.txt')) {
+            $item = Get-Item -LiteralPath $path
+            $summary += "| $($item.Name) | $($item.Length) |"
           }
           $summary += @("", "SHA256:", "``````", ($sums -join "`n"), "``````")
           $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
@@ -196,6 +246,7 @@ jobs:
           name: TableViewer-${{ steps.version.outputs.tag }}-windows-x64
           path: |
             dist/TableViewer.exe
+            dist/installer/TableViewer-Setup-${{ steps.version.outputs.version }}.exe
             dist/TableViewer-${{ steps.version.outputs.tag }}-windows-x64.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
@@ -205,13 +256,15 @@ jobs:
         shell: pwsh
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
           RELEASE_PRERELEASE: ${{ inputs.prerelease }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:RELEASE_TAG
           $repo = $env:GITHUB_REPOSITORY
           $zip = "dist\TableViewer-$tag-windows-x64.zip"
-          foreach ($file in @('dist\TableViewer.exe', $zip, 'dist\SHA256SUMS.txt')) {
+          $setup = "dist\installer\TableViewer-Setup-$env:RELEASE_VERSION.exe"
+          foreach ($file in @('dist\TableViewer.exe', $setup, $zip, 'dist\SHA256SUMS.txt')) {
             if (-not (Test-Path -LiteralPath $file)) { throw "Release file not found: $file" }
           }
           $releaseBody = @'
@@ -223,8 +276,9 @@ jobs:
 
           ### Файлы релиза
 
-          - `TableViewer.exe` — автономный исполняемый файл (PyInstaller onefile, без установщика).
-          - `TableViewer-__TAG__-windows-x64.zip` — тот же .exe + README.md в архиве.
+          - `TableViewer-Setup-__VERSION__.exe` — установщик Inno Setup (per-user, без прав администратора; опционально ярлык на рабочем столе и ассоциации файлов).
+          - `TableViewer.exe` — портативный автономный исполняемый файл (PyInstaller onefile, установка не требуется).
+          - `TableViewer-__TAG__-windows-x64.zip` — портативный .exe + README.md в архиве.
           - `SHA256SUMS.txt` — контрольные суммы SHA256 (проверка: `Get-FileHash` в PowerShell).
 
           ### Примечания
@@ -237,15 +291,19 @@ jobs:
           - Исполняемый файл не подписан цифровой подписью: при первом запуске Windows SmartScreen
             может показать предупреждение — проверьте SHA256 из `SHA256SUMS.txt`.
           '@
-          $releaseBody = $releaseBody.Replace('__TAG__', $tag)
+          $releaseBody = $releaseBody.Replace('__TAG__', $tag).Replace('__VERSION__', $tag.Substring(1))
+          $notesFile = 'dist\release-notes.md'
+          $releaseBody | Set-Content -LiteralPath $notesFile -Encoding utf8
           $isPrerelease = ($env:RELEASE_PRERELEASE -eq 'true')
           gh release view $tag --repo $repo *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag already exists; uploading assets (--clobber)"
-            gh release upload $tag 'dist\TableViewer.exe' $zip 'dist\SHA256SUMS.txt' --repo $repo --clobber
+            gh release upload $tag 'dist\TableViewer.exe' $setup $zip 'dist\SHA256SUMS.txt' --repo $repo --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            gh release edit $tag --repo $repo --title "TableViewer $tag" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit (notes) failed" }
           } else {
-            $createArgs = @('release', 'create', $tag, 'dist\TableViewer.exe', $zip, 'dist\SHA256SUMS.txt', '--repo', $repo, '--title', "TableViewer $tag", '--notes', $releaseBody)
+            $createArgs = @('release', 'create', $tag, 'dist\TableViewer.exe', $setup, $zip, 'dist\SHA256SUMS.txt', '--repo', $repo, '--title', "TableViewer $tag", '--notes-file', $notesFile)
             if ($isPrerelease) { $createArgs += '--prerelease' }
             $existingTag = git ls-remote --tags origin "refs/tags/$tag"
             if ($existingTag) { $createArgs += '--verify-tag' }
@@ -256,7 +314,7 @@ jobs:
           $release = gh release view $tag --repo $repo --json tagName,assets | ConvertFrom-Json
           $assetNames = @($release.assets | ForEach-Object { $_.name })
           Write-Host "Release assets: $($assetNames -join ', ')"
-          foreach ($expected in @('TableViewer.exe', (Split-Path -Leaf $zip), 'SHA256SUMS.txt')) {
+          foreach ($expected in @('TableViewer.exe', (Split-Path -Leaf $setup), (Split-Path -Leaf $zip), 'SHA256SUMS.txt')) {
             if ($assetNames -notcontains $expected) { throw "Asset missing on release $tag`: $expected" }
           }
           Write-Host "::notice title=Release published::$tag published with $($assetNames.Count) verified assets"

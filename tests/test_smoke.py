@@ -299,6 +299,20 @@ class BinaryLoaderTests(TempDirTestCase):
         doc.close()
 
 
+class InstallerScriptTests(unittest.TestCase):
+    def test_inno_setup_script_consistent(self):
+        script = ROOT / "packaging" / "TableViewer.iss"
+        self.assertTrue(script.is_file(), "packaging/TableViewer.iss отсутствует")
+        text = script.read_text(encoding="utf-8")
+        self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
+        self.assertIn("TableViewer-Setup-{#AppVersion}", text)
+        self.assertIn('AppVersion "1.0.0"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn("TableViewer-Setup-", workflow)
+        self.assertIn("innosetup", workflow)
+
+
 class SettingsAndCacheTests(TempDirTestCase):
     def test_settings_roundtrip(self):
         store_path = self.dir / "settings.json"
