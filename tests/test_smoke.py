@@ -98,13 +98,17 @@ class VersionCliTests(unittest.TestCase):
     def test_cli_subprocess_version_and_help(self):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
+        env["PYTHONIOENCODING"] = "utf-8"
         for args, needle in ((["--version"], "1.0.0"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
-                cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+                cwd=ROOT, env=env, capture_output=True, timeout=60,
             )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn(needle, proc.stdout)
+            # Не text=True: на Windows локаль cp1252 исказила бы UTF-8 вывод.
+            stdout = proc.stdout.decode("utf-8", errors="replace")
+            stderr = proc.stderr.decode("utf-8", errors="replace")
+            self.assertEqual(proc.returncode, 0, stderr)
+            self.assertIn(needle, stdout)
 
     def test_no_print_api_in_sources(self):
         forbidden = ("QPrinter", "QtPrintSupport", "printToPdf", "QPrintDialog", "Ctrl+P")
