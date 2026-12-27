@@ -37,10 +37,14 @@ def main() -> None:
     big = draw(256)
     big.save(ASSETS / "tableviewer.png")
     sizes = [(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)]
+    # bitmap_format="bmp": классические DIB-записи вместо PNG во всех размерах.
+    # rcedit (PyInstaller на Windows) не всегда принимает PNG-записи для
+    # маленьких размеров иконки — BMP понимает любой инструмент.
     big.save(
         ASSETS / "tableviewer.ico",
         format="ICO",
         sizes=sizes,
+        bitmap_format="bmp",
         append_images=[draw(w) for w, _h in sizes if w != 256],
     )
     print(f"Wrote {ASSETS / 'tableviewer.ico'} and {ASSETS / 'tableviewer.png'}")

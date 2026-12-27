@@ -63,10 +63,12 @@ def build_command(clean: bool = True) -> list[str]:
         if version_file.is_file():
             cmd += ["--version-file", str(version_file)]
     # PyMuPDF: в разных версиях пакет называется fitz или pymupdf.
-    if _has_module("fitz"):
-        cmd += ["--collect-all", "fitz"]
+    # Собираем только канонический: второй (шим) подтянется импортом,
+    # а двойной сбор усложняет и дублирует бинарники MuPDF.
     if _has_module("pymupdf"):
         cmd += ["--collect-all", "pymupdf"]
+    elif _has_module("fitz"):
+        cmd += ["--collect-all", "fitz"]
     for hidden in (
         "tableviewer.app",
         "tableviewer.main_window",
@@ -88,6 +90,24 @@ def build_command(clean: bool = True) -> list[str]:
     return cmd
 
 
+def _emit_github_errors(output: str) -> None:
+    """На GitHub Actions дублирует хвост лога в аннотации (::error::).
+
+    Лог шага может быть недоступен через API сразу/частично, а текст
+    аннотаций виден в списке проверок запуска — так причина падения
+    сборки видна без скачивания полного лога.
+    """
+    import os
+
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return
+    lines = [line.rstrip() for line in output.splitlines() if line.strip()]
+    tail = lines[-30:]
+    for line in tail:
+        escaped = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error title=PyInstaller::PyInstaller output: {escaped}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Сборка TableViewer в standalone .exe (PyInstaller)")
     parser.add_argument("--no-clean", action="store_true", help="Не очищать build/dist перед сборкой")
@@ -101,9 +121,21 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = build_command(clean=not args.no_clean)
     print("+", " ".join(cmd), flush=True)
-    proc = subprocess.run(cmd, cwd=ROOT)
+    proc = subprocess.run(
+        cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    output = proc.stdout or ""
+    print(output, end="" if output.endswith("\n") or not output else "\n")
+    log_path = ROOT / "build" / "pyinstaller-output.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(output, encoding="utf-8", errors="replace")
+    except OSError:
+        pass
     if proc.returncode != 0:
         print(f"PyInstaller завершился с кодом {proc.returncode}", file=sys.stderr)
+        _emit_github_errors(output)
         return proc.returncode
 
     exe_name = f"{APP_NAME}.exe" if sys.platform == "win32" else APP_NAME
