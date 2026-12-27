@@ -102,7 +102,34 @@ jobs:
         shell: pwsh
         run: |
           python build_exe.py
-          if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
+          $buildCode = $LASTEXITCODE
+          Write-Host "build_exe.py exit code: $buildCode"
+          if (Test-Path -LiteralPath 'dist') {
+            Get-ChildItem -LiteralPath 'dist' -Recurse | ForEach-Object {
+              Write-Host "DIST: $($_.FullName) ($($_.Length) bytes)"
+            }
+          } else {
+            Write-Host "::error title=PyInstaller::dist directory was not created"
+          }
+          if ($buildCode -ne 0) {
+            Write-Host "::error title=PyInstaller failed::build_exe.py exited with code $buildCode"
+            if (Test-Path -LiteralPath 'build\pyinstaller-output.log') {
+              Get-Content -LiteralPath 'build\pyinstaller-output.log' -Tail 40 | ForEach-Object {
+                $line = ($_ -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A')
+                Write-Host "::error title=PyInstaller tail::$line"
+              }
+            }
+            throw "PyInstaller build failed with exit code $buildCode (see annotations above)"
+          }
+
+      - name: Upload PyInstaller output log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyinstaller-output-${{ github.run_id }}
+          path: build/pyinstaller-output.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Verify artifact, version metadata and CLI entrypoints
         shell: pwsh

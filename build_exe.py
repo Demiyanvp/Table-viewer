@@ -119,6 +119,15 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_clean:
         shutil.rmtree(ROOT / "build", ignore_errors=True)
 
+    # На Windows stdout при пайпе — cp1252; вывод PyInstaller может содержать
+    # символы вне этой кодировки. Переключаемся на UTF-8 с заменой, чтобы
+    # печать захваченного лога не падала с UnicodeEncodeError.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    except (AttributeError, ValueError, OSError):
+        pass
+
     cmd = build_command(clean=not args.no_clean)
     print("+", " ".join(cmd), flush=True)
     proc = subprocess.run(
