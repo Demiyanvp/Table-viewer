@@ -10,7 +10,7 @@ PageView отображает текущую страницу документа
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -26,6 +26,21 @@ from PySide6.QtWidgets import (
 )
 
 from .documents import Document
+
+
+def _thumb_icon(pixmap: QPixmap) -> QIcon:
+    """Иконка миниатюры с явными Normal/Active/Selected-вариантами.
+
+    Без явного Selected-варианта Qt при отрисовке выбранного элемента
+    запрашивает QIcon.Mode.Selected и синтезирует его сам — смешивая
+    пиксмап с палитровым Highlight (на Windows это системный акцентный
+    цвет), отчего миниатюра выбранного слайда становилась розово-бордовой.
+    """
+    icon = QIcon()
+    icon.addPixmap(pixmap, QIcon.Mode.Normal)
+    icon.addPixmap(pixmap, QIcon.Mode.Active)
+    icon.addPixmap(pixmap, QIcon.Mode.Selected)
+    return icon
 
 
 def _fit_size(src_w: int, src_h: int, box_w: int, box_h: int) -> tuple[int, int]:
@@ -351,7 +366,7 @@ class ThumbnailSidebar(QWidget):
         pixmap = self._make_thumbnail(doc, index)
         item = self.list.item(index)
         if item is not None and not pixmap.isNull():
-            item.setIcon(pixmap)
+            item.setIcon(_thumb_icon(pixmap))
         self._generated.add(index)
         if index in self._queue:
             self._queue.remove(index)

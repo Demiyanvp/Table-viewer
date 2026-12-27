@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_1(self):
-        self.assertEqual(tableviewer.__version__, "1.0.1")
+    def test_version_is_1_0_2(self):
+        self.assertEqual(tableviewer.__version__, "1.0.2")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.1"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.2"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -335,7 +335,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.1"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.2"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
@@ -439,17 +439,17 @@ class PptxRenderTests(TempDirTestCase):
             self.assertEqual(page.kind, "image")  # не голый текст, как раньше
             self.assertIsNotNone(page.image_path)
             with PILImage.open(page.image_path) as img:
-                self.assertEqual(img.size, (1600, 900))
+                self.assertEqual(img.size, (2560, 1440))
                 px = img.load()
-                self.assertEqual(px[30, 30][:3], (22, 43, 82))        # тёмный фон
-                self.assertEqual(px[240, 450][:3], (242, 184, 12))    # жёлтый rounded-rect
-                self.assertEqual(px[720, 450][:3], (192, 57, 43))     # красный овал
-                self.assertEqual(px[720, 684][:3], (192, 57, 43))     # красная ячейка таблицы
+                self.assertEqual(px[48, 48][:3], (22, 43, 82))        # тёмный фон
+                self.assertEqual(px[422, 720][:3], (242, 184, 12))    # жёлтый rounded-rect
+                self.assertEqual(px[1152, 720][:3], (192, 57, 43))    # красный овал
+                self.assertEqual(px[998, 1094][:3], (192, 57, 43))    # красная ячейка таблицы
                 # белый заголовок реально отрисован поверх тёмного фона
                 white = 0
                 total = 0
-                for y in range(84, 204, 3):
-                    for x in range(84, 1044, 3):
+                for y in range(134, 326, 4):
+                    for x in range(134, 1670, 4):
                         total += 1
                         if px[x, y][0] > 200 and px[x, y][1] > 200 and px[x, y][2] > 200:
                             white += 1
@@ -460,6 +460,48 @@ class PptxRenderTests(TempDirTestCase):
 
 
 class GuiSmokeTests(TempDirTestCase):
+    def test_selected_thumbnail_icon_not_tinted(self):
+        """Регрессия: выбранная миниатюра становилась розово-бордовой.
+
+        Qt синтезирует Selected-вариант QIcon, смешивая пиксмап с палитровым
+        Highlight; у нас Selected обязан совпадать с Normal пиксель-в-пиксель.
+        """
+        _ensure_app()
+        import io
+        import time
+
+        from PIL import Image as PILImage
+        from PySide6.QtGui import QIcon
+
+        from tableviewer.documents import load_document
+        from tableviewer.widgets import ThumbnailSidebar
+
+        buf = io.BytesIO()
+        PILImage.new("RGB", (400, 300), (22, 43, 82)).save(buf, format="PNG")
+        path = self.write("navy.png", buf.getvalue())
+        doc = load_document(path, self.cache)
+        sidebar = ThumbnailSidebar()
+        try:
+            sidebar.set_document(doc)
+            sidebar.show()
+            for _ in range(100):
+                _APP.processEvents()
+                if 0 in sidebar._generated:
+                    break
+                time.sleep(0.02)
+            self.assertIn(0, sidebar._generated)
+            item = sidebar.list.item(0)
+            self.assertIsNotNone(item)
+            icon = item.icon()
+            normal = icon.pixmap(64, 48, QIcon.Mode.Normal).toImage()
+            selected = icon.pixmap(64, 48, QIcon.Mode.Selected).toImage()
+            for pixmap_image in (normal, selected):
+                color = pixmap_image.pixelColor(32, 24)
+                self.assertEqual((color.red(), color.green(), color.blue()), (22, 43, 82))
+        finally:
+            sidebar.close()
+            doc.close()
+
     def test_main_window_opens_text_file(self):
         _ensure_app()
         from PySide6.QtCore import QEventLoop, QTimer
