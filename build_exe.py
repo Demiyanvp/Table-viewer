@@ -74,6 +74,7 @@ def build_command(clean: bool = True) -> list[str]:
         "tableviewer.main_window",
         "tableviewer.documents",
         "tableviewer.fallback",
+        "tableviewer.pptx_render",
         "tableviewer.office",
         "tableviewer.widgets",
         "tableviewer.themes",

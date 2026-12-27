@@ -359,6 +359,77 @@ class SettingsAndCacheTests(TempDirTestCase):
         self.assertTrue(found is None or found.exists())
 
 
+class PptxRenderTests(TempDirTestCase):
+    """Встроенный рендер слайдов PPTX: фон, фигуры, текст, таблицы."""
+
+    def _make_deck(self) -> Path:
+        from pptx import Presentation
+        from pptx.dml.color import RGBColor
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.util import Inches, Pt
+
+        def solid(shape, rgb):
+            shape.fill.solid()
+            shape.fill.fore_color.rgb = rgb
+            shape.line.fill.background()
+
+        dark = RGBColor(0x16, 0x2B, 0x52)
+        yellow = RGBColor(0xF2, 0xB8, 0x0C)
+        red = RGBColor(0xC0, 0x39, 0x2B)
+        prs = Presentation()
+        prs.slide_width = Inches(13.333)
+        prs.slide_height = Inches(7.5)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        solid(slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height), dark)
+        solid(slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.7), Inches(3), Inches(3), Inches(1.5)), yellow)
+        solid(slide.shapes.add_shape(MSO_SHAPE.OVAL, Inches(5), Inches(3), Inches(2), Inches(1.5)), red)
+        box = slide.shapes.add_textbox(Inches(0.7), Inches(0.7), Inches(8), Inches(1))
+        para = box.text_frame.paragraphs[0]
+        para.text = "Заголовок"
+        para.runs[0].font.size = Pt(36)
+        para.runs[0].font.bold = True
+        para.runs[0].font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        shape = slide.shapes.add_table(1, 2, Inches(0.7), Inches(5.2), Inches(6), Inches(1))
+        shape.table.cell(0, 1).fill.solid()
+        shape.table.cell(0, 1).fill.fore_color.rgb = red
+        shape.table.cell(0, 1).text = "Ячейка"
+        path = self.dir / "deck.pptx"
+        prs.save(str(path))
+        return path
+
+    def test_pptx_renders_as_images_with_design(self) -> None:
+        _ensure_app()
+        from PIL import Image as PILImage  # проверка, что PNG валидный
+
+        from tableviewer.documents import load_document
+
+        doc = load_document(self._make_deck(), self.cache)
+        try:
+            self.assertEqual(doc.page_count, 1)
+            page = doc.pages[0]
+            self.assertEqual(page.kind, "image")  # не голый текст, как раньше
+            self.assertIsNotNone(page.image_path)
+            with PILImage.open(page.image_path) as img:
+                self.assertEqual(img.size, (1600, 900))
+                px = img.load()
+                self.assertEqual(px[30, 30][:3], (22, 43, 82))        # тёмный фон
+                self.assertEqual(px[240, 450][:3], (242, 184, 12))    # жёлтый rounded-rect
+                self.assertEqual(px[720, 450][:3], (192, 57, 43))     # красный овал
+                self.assertEqual(px[720, 684][:3], (192, 57, 43))     # красная ячейка таблицы
+                # белый заголовок реально отрисован поверх тёмного фона
+                white = 0
+                total = 0
+                for y in range(84, 204, 3):
+                    for x in range(84, 1044, 3):
+                        total += 1
+                        if px[x, y][0] > 200 and px[x, y][1] > 200 and px[x, y][2] > 200:
+                            white += 1
+                self.assertGreater(white / total, 0.01)
+            self.assertIn("Заголовок", doc.page_text(0))  # поисковый слой сохранён
+        finally:
+            doc.close()
+
+
 class GuiSmokeTests(TempDirTestCase):
     def test_main_window_opens_text_file(self):
         _ensure_app()
@@ -393,6 +464,15 @@ class GuiSmokeTests(TempDirTestCase):
             self.assertIn("GUI smoke", tab.document.page_text(0))
             action_labels = [a.text() for a in window.findChildren(QAction)]
             self.assertFalse(any("Печат" in label for label in action_labels), action_labels)
+            # Регрессия: «По размеру страницы» раньше срезалась слева
+            # (курсор в конце текста + узкий комбобокс).
+            self.assertEqual(window._zoom_combo.currentText(), "По размеру страницы")
+            self.assertEqual(window._zoom_combo.lineEdit().cursorPosition(), 0)
+            self.assertGreaterEqual(window._zoom_combo.minimumWidth(), 240)
+            # Регрессия: миниатюры в сайдбаре накладывались до смены темы.
+            from PySide6.QtWidgets import QListWidget
+
+            self.assertEqual(tab.sidebar.list.resizeMode(), QListWidget.ResizeMode.Adjust)
             QTimer.singleShot(0, window.close)
         finally:
             window.close()

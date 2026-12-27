@@ -256,12 +256,18 @@ class ThumbnailSidebar(QWidget):
         self.list = QListWidget(self)
         self.list.setIconSize(QPixmap(self.THUMB_W, self.THUMB_H).size())
         # IconMode: миниатюра сверху, подпись страницы под ней (как в SumatraPDF).
+        # ResizeMode.Adjust обязателен: иначе сетка считается один раз по ширине
+        # на момент создания (вкладка ещё скрыта/узкая) и миниатюры накладываются
+        # друг на друга после показа — вплоть до следующего polish (смены темы).
         self.list.setViewMode(QListWidget.ViewMode.IconMode)
+        self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.list.setWrapping(True)
         self.list.setMovement(QListWidget.Movement.Static)
         self.list.setSpacing(6)
         self.list.itemClicked.connect(self._on_item_clicked)
         layout.addWidget(self.list)
+        # Панель уже иконки не бывает: иначе сетке негде развернуться в колонку.
+        self.setMinimumWidth(self.THUMB_W + 24)
 
         self._timer = QTimer(self)
         self._timer.setInterval(40)
@@ -282,6 +288,23 @@ class ThumbnailSidebar(QWidget):
             self.list.addItem(item)
         self._queue = list(range(document.page_count))
         self._timer.start()
+        # Виджет мог быть скрыт/не разложен на момент добавления элементов.
+        QTimer.singleShot(0, self._relayout_items)
+
+    def _relayout_items(self) -> None:
+        """Пересчитывает сетку IconMode под текущую ширину (антидот наложения)."""
+        try:
+            self.list.doItemsLayout()
+        except (AttributeError, RuntimeError):
+            pass
+
+    def resizeEvent(self, event):  # noqa: N802 - API Qt
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._relayout_items)
+
+    def showEvent(self, event):  # noqa: N802 - API Qt
+        super().showEvent(event)
+        QTimer.singleShot(0, self._relayout_items)
 
     def set_current_page(self, index: int) -> None:
         if not (0 <= index < self.list.count()):
@@ -332,6 +355,9 @@ class ThumbnailSidebar(QWidget):
         self._generated.add(index)
         if index in self._queue:
             self._queue.remove(index)
+        # Иконка меняет размер элемента — сетка должна пересчитаться сразу,
+        # иначе соседние миниатюры остаются на старых позициях и перекрываются.
+        self._relayout_items()
 
     def _make_thumbnail(self, doc: Document, index: int) -> QPixmap:
         page = doc.pages[index]

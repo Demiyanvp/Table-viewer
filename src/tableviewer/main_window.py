@@ -328,9 +328,15 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(QLabel("Масштаб:", self))
         self._zoom_combo = QComboBox(self)
         self._zoom_combo.setEditable(True)
+        # Ширина с запасом под «По размеру страницы»: узкий комбобокс прокручивал
+        # текст внутри lineEdit, и первая буква («П») уезжала за левый край.
+        self._zoom_combo.setMinimumWidth(248)
+        self._zoom_combo.setMinimumContentsLength(24)
+        self._zoom_combo.lineEdit().setTextMargins(4, 0, 4, 0)
         for label, _mode, _zoom in ZOOM_PRESETS:
             self._zoom_combo.addItem(label)
         self._zoom_combo.setCurrentText(ZOOM_PRESETS[0][0])
+        self._zoom_combo.lineEdit().setCursorPosition(0)
         self._zoom_combo.activated.connect(self._on_zoom_combo_activated)
         self._zoom_combo.lineEdit().editingFinished.connect(self._on_zoom_text_edited)
         toolbar.addWidget(self._zoom_combo)
@@ -503,6 +509,7 @@ class MainWindow(QMainWindow):
                 self._page_total_label.setText("/ 0")
                 self._doc_info_label.setText("")
                 self._zoom_combo.setCurrentText(ZOOM_PRESETS[0][0])
+                self._zoom_combo.lineEdit().setCursorPosition(0)
                 return
             count = tab.document.page_count
             self._page_spin.setRange(1, max(1, count))
@@ -519,6 +526,9 @@ class MainWindow(QMainWindow):
                     self._zoom_combo.setCurrentText(ZOOM_PRESETS[1][0])
                 else:
                     self._zoom_combo.setCurrentText(ZOOM_PRESETS[0][0])
+                # Курсор в начало: иначе lineEdit прокручивает текст и
+                # первая буква («П» в «По размеру страницы») срезается.
+                self._zoom_combo.lineEdit().setCursorPosition(0)
             finally:
                 self._zoom_combo.blockSignals(False)
         finally:
