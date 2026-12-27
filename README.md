@@ -198,9 +198,11 @@ Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml)
    `--self-check` замороженного .exe и требует код выхода 0.
 4. Складывает в `dist` архив `TableViewer-<тег>-windows-x64.zip` (.exe + README)
    и `SHA256SUMS.txt`, загружает их как workflow-артефакт и публикует
-   GitHub Release через `softprops/action-gh-release@v2` с правами
-   `contents: write`, прикрепляя `.exe`, `.zip` и `SHA256SUMS.txt`. При ручном
-   запуске с несуществующим тегом экшен создаст тег на выбранном коммите.
+   GitHub Release через `gh release create` / `gh release upload`
+   с правами `contents: write`, прикрепляя `.exe`, `.zip` и `SHA256SUMS.txt`
+   (после загрузки workflow проверяет состав ассетов релиза и падает,
+   если хоть одного файла нет). При ручном запуске с несуществующим
+   тегом `gh release create` создаст тег на выбранном коммите.
 
 ### Публикация релиза командами
 

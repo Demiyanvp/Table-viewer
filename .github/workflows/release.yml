@@ -201,35 +201,62 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: TableViewer ${{ steps.version.outputs.tag }}
-          draft: false
-          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
-          fail_on_unmatched_files: true
-          body: |
-            ## TableViewer ${{ steps.version.outputs.tag }}
-
-            Лёгкий read-only просмотрщик документов для Windows в одном окне с вкладками:
-            PDF, презентации (PPTX/PPT/ODP), DOCX/DOC/ODT, XLSX/XLS/ODS, CSV, TXT, Markdown,
-            RTF, изображения (PNG/JPG/WebP/BMP/SVG и др.) и комиксы CBZ.
-
-            ### Файлы релиза
-
-            - `TableViewer.exe` — автономный исполняемый файл (PyInstaller onefile, без установщика).
-            - `TableViewer-${{ steps.version.outputs.tag }}-windows-x64.zip` — тот же .exe + README.md в архиве.
-            - `SHA256SUMS.txt` — контрольные суммы SHA256 (проверка: `Get-FileHash` в PowerShell).
-
-            ### Примечания
-
-            - Для точного отображения офисных документов (PPTX/DOCX/XLSX) установите LibreOffice:
-              приложение конвертирует копию файла в PDF во временный кэш. Без LibreOffice
-              используется встроенный текстовый разбор — текст и поиск доступны, но без исходного оформления.
-            - Оригинальные файлы не изменяются и не блокируются на запись.
-            - Функции печати в приложении нет.
-            - Исполняемый файл не подписан цифровой подписью: при первом запуске Windows SmartScreen
-              может показать предупреждение — проверьте SHA256 из `SHA256SUMS.txt`.
+      - name: Publish GitHub Release (gh release create/upload)
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_PRERELEASE: ${{ inputs.prerelease }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $repo = $env:GITHUB_REPOSITORY
+          $zip = "dist\TableViewer-$tag-windows-x64.zip"
+          foreach ($file in @('dist\TableViewer.exe', $zip, 'dist\SHA256SUMS.txt')) {
+            if (-not (Test-Path -LiteralPath $file)) { throw "Release file not found: $file" }
+          }
+          $releaseBody = @'
+          ## TableViewer __TAG__
+
+          Лёгкий read-only просмотрщик документов для Windows в одном окне с вкладками:
+          PDF, презентации (PPTX/PPT/ODP), DOCX/DOC/ODT, XLSX/XLS/ODS, CSV, TXT, Markdown,
+          RTF, изображения (PNG/JPG/WebP/BMP/SVG и др.) и комиксы CBZ.
+
+          ### Файлы релиза
+
+          - `TableViewer.exe` — автономный исполняемый файл (PyInstaller onefile, без установщика).
+          - `TableViewer-__TAG__-windows-x64.zip` — тот же .exe + README.md в архиве.
+          - `SHA256SUMS.txt` — контрольные суммы SHA256 (проверка: `Get-FileHash` в PowerShell).
+
+          ### Примечания
+
+          - Для точного отображения офисных документов (PPTX/DOCX/XLSX) установите LibreOffice:
+            приложение конвертирует копию файла в PDF во временный кэш. Без LibreOffice
+            используется встроенный текстовый разбор — текст и поиск доступны, но без исходного оформления.
+          - Оригинальные файлы не изменяются и не блокируются на запись.
+          - Функции печати в приложении нет.
+          - Исполняемый файл не подписан цифровой подписью: при первом запуске Windows SmartScreen
+            может показать предупреждение — проверьте SHA256 из `SHA256SUMS.txt`.
+          '@
+          $releaseBody = $releaseBody.Replace('__TAG__', $tag)
+          $isPrerelease = ($env:RELEASE_PRERELEASE -eq 'true')
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; uploading assets (--clobber)"
+            gh release upload $tag 'dist\TableViewer.exe' $zip 'dist\SHA256SUMS.txt' --repo $repo --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+          } else {
+            $createArgs = @('release', 'create', $tag, 'dist\TableViewer.exe', $zip, 'dist\SHA256SUMS.txt', '--repo', $repo, '--title', "TableViewer $tag", '--notes', $releaseBody)
+            if ($isPrerelease) { $createArgs += '--prerelease' }
+            $existingTag = git ls-remote --tags origin "refs/tags/$tag"
+            if ($existingTag) { $createArgs += '--verify-tag' }
+            Write-Host "Creating release $tag ..."
+            & gh @createArgs
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }
+          $release = gh release view $tag --repo $repo --json tagName,assets | ConvertFrom-Json
+          $assetNames = @($release.assets | ForEach-Object { $_.name })
+          Write-Host "Release assets: $($assetNames -join ', ')"
+          foreach ($expected in @('TableViewer.exe', (Split-Path -Leaf $zip), 'SHA256SUMS.txt')) {
+            if ($assetNames -notcontains $expected) { throw "Asset missing on release $tag`: $expected" }
+          }
+          Write-Host "::notice title=Release published::$tag published with $($assetNames.Count) verified assets"
