@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_0(self):
-        self.assertEqual(tableviewer.__version__, "1.0.0")
+    def test_version_is_1_0_1(self):
+        self.assertEqual(tableviewer.__version__, "1.0.1")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.0"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.1"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -299,6 +299,35 @@ class BinaryLoaderTests(TempDirTestCase):
         doc.close()
 
 
+class ThemeStyleTests(unittest.TestCase):
+    """Активная вкладка и выбранная миниатюра должны читаться мгновенно."""
+
+    def test_dark_selected_tab_has_accent_top_border_and_bold(self) -> None:
+        from tableviewer.themes import DARK_QSS
+
+        self.assertIn("QTabBar::tab:selected", DARK_QSS)
+        self.assertIn("border-top: 3px solid #4ea8de", DARK_QSS)
+        self.assertIn("font-weight: bold", DARK_QSS)
+        # Фон выбранной вкладки светлее неактивной (#2d2d2d).
+        self.assertIn("background: #3d444d", DARK_QSS)
+
+    def test_dark_selected_thumbnail_has_accent_border(self) -> None:
+        from tableviewer.themes import DARK_QSS
+
+        self.assertIn("QListWidget::item:selected", DARK_QSS)
+        self.assertIn("border: 2px solid #4ea8de", DARK_QSS)
+        # :hover приглушён и не спорит с выбором.
+        self.assertIn("QListWidget::item:hover", DARK_QSS)
+        self.assertIn("border: 2px solid transparent", DARK_QSS)
+
+    def test_light_theme_keeps_same_emphasis_with_darker_accent(self) -> None:
+        from tableviewer.themes import LIGHT_QSS
+
+        self.assertIn("border-top: 3px solid #0f6cbd", LIGHT_QSS)
+        self.assertIn("border: 2px solid #0f6cbd", LIGHT_QSS)
+        self.assertIn("font-weight: bold", LIGHT_QSS)
+
+
 class InstallerScriptTests(unittest.TestCase):
     def test_inno_setup_script_consistent(self):
         script = ROOT / "packaging" / "TableViewer.iss"
@@ -306,7 +335,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.0"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.1"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
