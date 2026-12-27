@@ -5,7 +5,7 @@ Windows (итоговый артефакт):
     python build_exe.py
     :: внутри выполнится эквивалент:
     pyinstaller --onefile --windowed --clean --noconfirm --name TableViewer ^
-        --paths src --icon assets\\tableviewer.ico ^
+        --paths src --icon assets\\tableviewer.ico --add-data assets\\tableviewer.png;. ^
         --version-file version_info.txt ^
         --collect-all fitz ^            (если установлен PyMuPDF)
         --hidden-import tableviewer.app ... main.py
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -62,6 +63,11 @@ def build_command(clean: bool = True) -> list[str]:
         version_file = ROOT / "version_info.txt"
         if version_file.is_file():
             cmd += ["--version-file", str(version_file)]
+    # PNG-иконка как data: окно/панель задач берут её из sys._MEIPASS
+    # (tableviewer.icons.load_app_icon), ресурс .exe покрывает только ярлыки.
+    icon_png = ROOT / "assets" / "tableviewer.png"
+    if icon_png.is_file():
+        cmd += ["--add-data", f"{icon_png}{os.pathsep}."]
     # PyMuPDF: в разных версиях пакет называется fitz или pymupdf.
     # Собираем только канонический: второй (шим) подтянется импортом,
     # а двойной сбор усложняет и дублирует бинарники MuPDF.
@@ -79,6 +85,7 @@ def build_command(clean: bool = True) -> list[str]:
         "tableviewer.widgets",
         "tableviewer.themes",
         "tableviewer.settings",
+        "tableviewer.icons",
         "tableviewer.cache",
         "tableviewer.textutil",
         "pptx",

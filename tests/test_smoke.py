@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_2(self):
-        self.assertEqual(tableviewer.__version__, "1.0.2")
+    def test_version_is_1_0_3(self):
+        self.assertEqual(tableviewer.__version__, "1.0.3")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.2"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.3"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -335,7 +335,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.2"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.3"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
@@ -460,6 +460,24 @@ class PptxRenderTests(TempDirTestCase):
 
 
 class GuiSmokeTests(TempDirTestCase):
+    def test_window_has_app_icon(self):
+        """Заголовок окна и панель задач должны показывать иконку приложения."""
+        _ensure_app()
+        from tableviewer.icons import load_app_icon
+        from tableviewer.main_window import MainWindow
+
+        icon = load_app_icon()
+        self.assertFalse(icon.isNull())
+        self.assertFalse(icon.pixmap(32, 32).isNull())
+        self.assertFalse(icon.pixmap(16, 16).isNull())
+        store = SettingsStore(self.dir / "settings.json")
+        store.load()
+        window = MainWindow(self.cache, store)
+        try:
+            self.assertFalse(window.windowIcon().isNull())
+        finally:
+            window.close()
+
     def test_selected_thumbnail_icon_not_tinted(self):
         """Регрессия: выбранная миниатюра становилась розово-бордовой.
 
