@@ -499,6 +499,42 @@ def _fallback_office_pages(path: Path, suffix: str) -> tuple[list[PageInfo], lis
     return pages, warnings
 
 
+def _try_render_pptx(path: Path, cache: CacheManager, reason: str | None) -> Document | None:
+    """Пытается отрендерить слайды PPTX картинками; None при неудаче."""
+    try:
+        from .pptx_render import render_pptx_slides
+
+        work = cache.new_work_dir(path.stem + "-pptx-render")
+        images = render_pptx_slides(path, work)
+    except Exception:  # noqa: BLE001 - откатываемся к текстовому разбору
+        return None
+    if not images:
+        return None
+    chunks = fallback.pptx_pages(path)
+    pages: list[PageInfo] = []
+    for i, image_path in enumerate(images):
+        text = chunks[i][1] if i < len(chunks) else ""
+        pages.append(
+            PageInfo(index=i, label=f"Слайд {i + 1}", kind="image",
+                     text=text, image_path=image_path)
+        )
+    warnings: list[str] = []
+    if reason:
+        warnings.append(
+            f"LibreOffice недоступен/не сконвертировал файл: {reason}. "
+            "Показан встроенный рендер слайдов (приближение без LibreOffice: "
+            "нет точных шрифтов/тем и эффектов)."
+        )
+    return Document(
+        path=path,
+        title=path.name,
+        format_label="pptx (встроенный рендер)",
+        pages=pages,
+        warnings=warnings,
+        work_dir=work,
+    )
+
+
 def _load_office(path: Path, cache: CacheManager) -> Document:
     suffix = path.suffix.lower()
     from .office import convert_to_pdf
@@ -522,6 +558,13 @@ def _load_office(path: Path, cache: CacheManager) -> Document:
             document.close()
         except Exception as exc:  # noqa: BLE001
             reason = f"Не удалось открыть сконвертированный PDF: {exc}"
+    # PPTX без LibreOffice: встроенный рендер слайдов картинками
+    # (фон/фигуры/текст/таблицы), а не голый текст. Текстовый слой
+    # для поиска при этом сохраняется из fallback.pptx_pages.
+    if suffix == ".pptx":
+        rendered = _try_render_pptx(path, cache, reason)
+        if rendered is not None:
+            return rendered
     # Запасной встроенный парсер.
     pages, warnings = _fallback_office_pages(path, suffix)
     if reason:
