@@ -1,0 +1,207 @@
+name: Release
+
+# Релиз TableViewer для Windows:
+#   - push тега v* (например, v1.0.0) собирает и публикует релиз с этим тегом;
+#   - ручной запуск (workflow_dispatch) создаёт тег, если его ещё нет,
+#     и публикует релиз от выбранной ветки/коммита.
+# workflow_dispatch удобен для первого релиза до вливания ветки в main.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза, например v1.0.0 (создастся, если его нет)"
+        required: true
+        default: "v1.0.0"
+        type: string
+      prerelease:
+        description: "Пометить релиз как pre-release"
+        required: false
+        default: false
+        type: boolean
+
+# Нужно для создания тега, Release и прикрепления ассетов.
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build, verify and publish Windows release
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-build.txt
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-build.txt
+          python -c "import PySide6, fitz, pptx, docx, openpyxl, PIL, PyInstaller; print('dependencies OK')"
+
+      - name: Resolve and validate release version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $tag = '${{ inputs.tag }}'.Trim()
+          } else {
+            $tag = $env:GITHUB_REF_NAME
+          }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Invalid release tag '$tag'. Expected format: vX.Y.Z (for example v1.0.0)"
+          }
+          $version = $tag.Substring(1)
+          $codeVersion = (python -c "import sys; sys.path.insert(0, 'src'); import tableviewer; print(tableviewer.__version__)").Trim()
+          if ($codeVersion -ne $version) {
+            throw "Tag $tag does not match package version $codeVersion. Bump src/tableviewer/__init__.py, pyproject.toml and version_info.txt together."
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Release tag: $tag (package version: $codeVersion)"
+
+      - name: Lint and syntax check
+        shell: pwsh
+        run: |
+          python -m compileall -q src tests main.py build_exe.py scripts
+          if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
+          ruff check src tests main.py build_exe.py scripts
+          if ($LASTEXITCODE -ne 0) { throw "ruff failed" }
+
+      - name: Smoke tests (headless)
+        shell: pwsh
+        env:
+          PYTHONPATH: src
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { throw "smoke tests failed" }
+
+      - name: Build TableViewer.exe (PyInstaller, onefile, windowed)
+        shell: pwsh
+        run: |
+          python build_exe.py
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
+
+      - name: Verify artifact, version metadata and CLI entrypoints
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $exe = 'dist\TableViewer.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Artifact not found: $exe" }
+          $item = Get-Item -LiteralPath $exe
+          Write-Host "Executable: $($item.FullName) ($($item.Length) bytes)"
+          if ($item.Length -lt 1MB) { throw "Artifact is suspiciously small: $($item.Length) bytes" }
+
+          $expectedFileVersion = "$env:EXPECTED_VERSION.0"
+          $vi = $item.VersionInfo
+          Write-Host "FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion) ProductName=$($vi.ProductName)"
+          if ($vi.FileVersion -ne $expectedFileVersion) {
+            throw "FileVersion mismatch: expected $expectedFileVersion, got '$($vi.FileVersion)'. Check version_info.txt."
+          }
+          if ("$($vi.ProductVersion)" -notlike "$env:EXPECTED_VERSION*") {
+            throw "ProductVersion mismatch: expected prefix $env:EXPECTED_VERSION, got '$($vi.ProductVersion)'."
+          }
+
+          foreach ($arg in @('--version', '--help', '--self-check')) {
+            Write-Host "Running: $exe $arg"
+            $proc = Start-Process -FilePath $exe -ArgumentList $arg -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Frozen exe failed on $arg with exit code $($proc.ExitCode)" }
+          }
+          Write-Host "Artifact verification OK"
+
+      - name: Package ZIP archive and SHA256 checksums
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          $zip = "dist\TableViewer-$env:RELEASE_TAG-windows-x64.zip"
+          Compress-Archive -LiteralPath @('dist\TableViewer.exe', 'README.md') -DestinationPath $zip -Force
+
+          $sums = foreach ($file in @('dist\TableViewer.exe', $zip)) {
+            $item = Get-Item -LiteralPath $file
+            if ($item.Length -eq 0) { throw "Empty package file: $file" }
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($item.Name)"
+          }
+          $sums | Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Encoding utf8
+          Get-Content -LiteralPath 'dist\SHA256SUMS.txt'
+          Get-ChildItem -LiteralPath 'dist' | Format-Table Name, Length
+
+          $summary = @(
+            "## TableViewer $env:RELEASE_TAG",
+            "",
+            "| File | Size (bytes) |",
+            "| --- | ---: |"
+          )
+          foreach ($name in @('TableViewer.exe', (Split-Path -Leaf $zip), 'SHA256SUMS.txt')) {
+            $len = (Get-Item -LiteralPath (Join-Path 'dist' $name)).Length
+            $summary += "| $name | $len |"
+          }
+          $summary += @("", "SHA256:", "``````", ($sums -join "`n"), "``````")
+          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TableViewer-${{ steps.version.outputs.tag }}-windows-x64
+          path: |
+            dist/TableViewer.exe
+            dist/TableViewer-${{ steps.version.outputs.tag }}-windows-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: TableViewer ${{ steps.version.outputs.tag }}
+          draft: false
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
+          fail_on_unmatched_files: true
+          body: |
+            ## TableViewer ${{ steps.version.outputs.tag }}
+
+            Лёгкий read-only просмотрщик документов для Windows в одном окне с вкладками:
+            PDF, презентации (PPTX/PPT/ODP), DOCX/DOC/ODT, XLSX/XLS/ODS, CSV, TXT, Markdown,
+            RTF, изображения (PNG/JPG/WebP/BMP/SVG и др.) и комиксы CBZ.
+
+            ### Файлы релиза
+
+            - `TableViewer.exe` — автономный исполняемый файл (PyInstaller onefile, без установщика).
+            - `TableViewer-${{ steps.version.outputs.tag }}-windows-x64.zip` — тот же .exe + README.md в архиве.
+            - `SHA256SUMS.txt` — контрольные суммы SHA256 (проверка: `Get-FileHash` в PowerShell).
+
+            ### Примечания
+
+            - Для точного отображения офисных документов (PPTX/DOCX/XLSX) установите LibreOffice:
+              приложение конвертирует копию файла в PDF во временный кэш. Без LibreOffice
+              используется встроенный текстовый разбор — текст и поиск доступны, но без исходного оформления.
+            - Оригинальные файлы не изменяются и не блокируются на запись.
+            - Функции печати в приложении нет.
+            - Исполняемый файл не подписан цифровой подписью: при первом запуске Windows SmartScreen
+              может показать предупреждение — проверьте SHA256 из `SHA256SUMS.txt`.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
