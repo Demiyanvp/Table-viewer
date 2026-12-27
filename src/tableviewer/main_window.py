@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .cache import CacheManager
 from .documents import FILE_DIALOG_FILTER, SUPPORTED_EXTENSIONS, Document, PageInfo, load_document
+from .icons import load_app_icon
 from .settings import SettingsStore
 from .themes import resolve_theme, stylesheet_for
 from .widgets import PageView, SearchBar, ThumbnailSidebar
@@ -206,6 +207,10 @@ class MainWindow(QMainWindow):
         self._pending_save_tab: DocumentTab | None = None
 
         self.setWindowTitle("TableViewer")
+        # Явная иконка окна: заголовок и кнопка на панели задач (быстрый
+        # запуск), а не системный значок. Ресурсная иконка exe остаётся
+        # для самих файлов .exe и ярлыков.
+        self.setWindowIcon(load_app_icon())
         self.resize(self._settings.window_width, self._settings.window_height)
         self.setMinimumSize(640, 420)
         self.setAcceptDrops(True)

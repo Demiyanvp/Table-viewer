@@ -10,15 +10,32 @@ import sys
 
 from . import APP_NAME, APP_TITLE
 from .cache import CacheManager, prune_stale_cache
+from .icons import load_app_icon
 from .main_window import MainWindow
 from .settings import SettingsStore
 from .themes import stylesheet_for
+
+
+def _set_windows_app_id() -> None:
+    """Явный AppUserModelID: Windows группирует кнопку на панели задач
+    по приложению и берёт иконку именно у него, а не системную."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "Demiyanvp.TableViewer"
+        )
+    except Exception:  # noqa: BLE001 - иконка таскбара не критична
+        pass
 
 
 def run_app(files: list[str]) -> int:
     from PySide6.QtGui import QFont
     from PySide6.QtWidgets import QApplication
 
+    _set_windows_app_id()
     prune_stale_cache()
     cache = CacheManager()
     store = SettingsStore()
@@ -27,6 +44,7 @@ def run_app(files: list[str]) -> int:
     app = QApplication([])
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_TITLE)
+    app.setWindowIcon(load_app_icon())
     app.setOrganizationName("TableViewer")
     app.setStyle("Fusion")
     font = QFont("Segoe UI", 10)
