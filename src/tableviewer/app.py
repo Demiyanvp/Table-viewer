@@ -32,8 +32,22 @@ def _set_windows_app_id() -> None:
 
 
 def run_app(files: list[str]) -> int:
-    from PySide6.QtGui import QFont
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QGuiApplication
     from PySide6.QtWidgets import QApplication
+
+    # HiDPI до создания QApplication: без этого на 4K-досках с масштабом
+    # Windows 125-150% всё приложение растягивается ОС как картинка.
+    try:
+        QGuiApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
+    except Exception:  # noqa: BLE001 - в Qt6 атрибут может отсутствовать (всегда включён)
+        pass
+    try:
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
     _set_windows_app_id()
     prune_stale_cache()

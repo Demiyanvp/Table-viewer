@@ -110,6 +110,9 @@ class DocumentTab(QWidget):
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setCollapsible(0, False)
         layout.addWidget(self.splitter)
+        # Вкладка принимает фокус: после скрытия тулбара в fullscreen фокус
+        # иначе уходит в QScrollArea и перехватывает клавиши прокруткой.
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self.sidebar.page_selected.connect(self.goto_page)
         self.page_view.zoom_wheel_requested.connect(self._on_wheel_zoom)
@@ -424,21 +427,25 @@ class MainWindow(QMainWindow):
 
         self._act_fullscreen = QAction("Во весь экран", self)
         self._act_fullscreen.setCheckable(True)
-        self._act_fullscreen.setShortcut(QKeySequence("F11"))
+        # Без setShortcut: F11 вешается QShortcut'ом в _build_shortcuts —
+        # шорткат менюбара не работает при скрытом менюбаре (fullscreen).
         self._act_fullscreen.triggered.connect(self._on_fullscreen_toggled)
         view_menu.addAction(self._act_fullscreen)
 
         nav_menu = menubar.addMenu("Навигация")
+        # Стрелки/Home/End — оконные QShortcut в _build_shortcuts: шорткаты
+        # действий менюбара не срабатывают, когда менюбар скрыт (fullscreen).
         nav_items = [
-            ("Следующая страница", "Right", self._go_next),
-            ("Предыдущая страница", "Left", self._go_previous),
-            ("Первая страница", "Home", self._go_first),
-            ("Последняя страница", "End", self._go_last),
-            ("Поиск по тексту", "Ctrl+F", self._show_search),
+            ("Следующая страница", self._go_next),
+            ("Предыдущая страница", self._go_previous),
+            ("Первая страница", self._go_first),
+            ("Последняя страница", self._go_last),
+            ("Поиск по тексту", self._show_search),
         ]
-        for label, key, slot in nav_items:
+        for label, slot in nav_items:
             action = QAction(label, self)
-            action.setShortcut(QKeySequence(key))
+            if label == "Поиск по тексту":
+                action.setShortcut(QKeySequence("Ctrl+F"))
             action.triggered.connect(slot)
             nav_menu.addAction(action)
 
@@ -459,6 +466,11 @@ class MainWindow(QMainWindow):
         add("PageDown", self._go_next)
         add("PageUp", self._go_previous)
         add("Space", self._go_next)
+        add("Right", self._go_next)
+        add("Left", self._go_previous)
+        add("Home", self._go_first)
+        add("End", self._go_last)
+        add("F11", lambda: self._on_fullscreen_toggled(not self._fullscreen))
         add("Ctrl++", self._zoom_in)
         add("Ctrl+=", self._zoom_in)
         add("Ctrl+-", self._zoom_out)
@@ -790,6 +802,10 @@ class MainWindow(QMainWindow):
                 tab.set_sidebar_visible(self._pre_fullscreen_sidebar)
             if tab is not None:
                 tab.refresh()
+        # Фокус на текущую вкладку: иначе после скрытия тулбара/менюбара
+        # фокус остаётся на невидимых виджетах, и стрелки не листают.
+        focus_target = tab if tab is not None else self
+        focus_target.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _exit_fullscreen(self) -> None:
         if self._fullscreen:

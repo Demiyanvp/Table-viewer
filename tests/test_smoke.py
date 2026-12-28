@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_3(self):
-        self.assertEqual(tableviewer.__version__, "1.0.3")
+    def test_version_is_1_0_4(self):
+        self.assertEqual(tableviewer.__version__, "1.0.4")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.3"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.4"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -335,7 +335,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.3"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.4"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
@@ -439,17 +439,17 @@ class PptxRenderTests(TempDirTestCase):
             self.assertEqual(page.kind, "image")  # не голый текст, как раньше
             self.assertIsNotNone(page.image_path)
             with PILImage.open(page.image_path) as img:
-                self.assertEqual(img.size, (2560, 1440))
+                self.assertEqual(img.size, (3840, 2160))
                 px = img.load()
-                self.assertEqual(px[48, 48][:3], (22, 43, 82))        # тёмный фон
-                self.assertEqual(px[422, 720][:3], (242, 184, 12))    # жёлтый rounded-rect
-                self.assertEqual(px[1152, 720][:3], (192, 57, 43))    # красный овал
-                self.assertEqual(px[998, 1094][:3], (192, 57, 43))    # красная ячейка таблицы
+                self.assertEqual(px[72, 72][:3], (22, 43, 82))          # тёмный фон
+                self.assertEqual(px[633, 1080][:3], (242, 184, 12))     # жёлтый rounded-rect
+                self.assertEqual(px[1728, 1080][:3], (192, 57, 43))     # красный овал
+                self.assertEqual(px[1497, 1641][:3], (192, 57, 43))     # красная ячейка таблицы
                 # белый заголовок реально отрисован поверх тёмного фона
                 white = 0
                 total = 0
-                for y in range(134, 326, 4):
-                    for x in range(134, 1670, 4):
+                for y in range(201, 489, 6):
+                    for x in range(201, 2505, 6):
                         total += 1
                         if px[x, y][0] > 200 and px[x, y][1] > 200 and px[x, y][2] > 200:
                             white += 1
@@ -460,6 +460,109 @@ class PptxRenderTests(TempDirTestCase):
 
 
 class GuiSmokeTests(TempDirTestCase):
+    def test_fullscreen_arrow_keys_flip_pages(self):
+        """Регрессия: в fullscreen стрелки не перелистывали страницы
+        (шорткаты висели на менюбаре, фокус уходил в QScrollArea)."""
+        _ensure_app()
+        import io
+        import time
+        import zipfile
+
+        from PIL import Image as PILImage
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        from tableviewer.main_window import MainWindow
+
+        def png_bytes(rgb) -> bytes:
+            buf = io.BytesIO()
+            PILImage.new("RGB", (200, 150), rgb).save(buf, format="PNG")
+            return buf.getvalue()
+
+        cbz = io.BytesIO()
+        with zipfile.ZipFile(cbz, "w") as zf:
+            zf.writestr("1.png", png_bytes((22, 43, 82)))
+            zf.writestr("2.png", png_bytes((192, 57, 43)))
+        path = self.write("two.cbz", cbz.getvalue())
+        store = SettingsStore(self.dir / "settings.json")
+        store.load()
+        window = MainWindow(self.cache, store, initial_paths=[str(path)])
+        window.show()
+        try:
+            tab = None
+            for _ in range(100):
+                _APP.processEvents()
+                tab = window.current_tab()
+                if tab is not None and tab.loading_path is None and tab.document is not None \
+                        and tab.document.page_count == 2:
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(tab)
+            self.assertEqual(tab.document.page_count, 2)
+            tab.goto_page(0)
+
+            def key(k) -> None:
+                QTest.keyClick(window, k)
+                time.sleep(0.05)
+                _APP.processEvents()
+
+            key(Qt.Key.Key_Right)
+            self.assertEqual(tab.current_page, 1)
+            window._on_fullscreen_toggled(True)
+            _APP.processEvents()
+            self.assertTrue(window._fullscreen)
+            key(Qt.Key.Key_Left)
+            self.assertEqual(tab.current_page, 0)
+            key(Qt.Key.Key_Right)
+            self.assertEqual(tab.current_page, 1)
+            key(Qt.Key.Key_F11)
+            self.assertFalse(window._fullscreen)
+        finally:
+            if window._fullscreen:
+                window._on_fullscreen_toggled(False)
+            window.close()
+
+    def test_image_page_render_target_uses_device_pixel_ratio(self):
+        """HiDPI/4K: рендер целится в физические пиксели, пиксмап страницы
+        несёт devicePixelRatio — иначе на досках всё мылится."""
+        _ensure_app()
+        import io
+        import time
+
+        from PIL import Image as PILImage
+
+        from tableviewer.main_window import MainWindow
+
+        buf = io.BytesIO()
+        PILImage.new("RGB", (800, 600), (22, 43, 82)).save(buf, format="PNG")
+        path = self.write("navy.png", buf.getvalue())
+        store = SettingsStore(self.dir / "settings.json")
+        store.load()
+        window = MainWindow(self.cache, store, initial_paths=[str(path)])
+        window.show()
+        try:
+            tab = None
+            for _ in range(100):
+                _APP.processEvents()
+                tab = window.current_tab()
+                if tab is not None and tab.loading_path is None and tab.document is not None:
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(tab)
+            self.assertIsNotNone(tab.document)
+            time.sleep(0.3)
+            _APP.processEvents()
+            page_view = tab.page_view
+            vw, _vh = page_view._viewport_size()
+            dpr = page_view._device_pixel_ratio()
+            target_w, _target_h = page_view._render_target()
+            self.assertGreaterEqual(target_w, int(round((vw - 24) * dpr)))
+            pixmap = page_view.image_label.pixmap()
+            self.assertFalse(pixmap.isNull())
+            self.assertEqual(pixmap.devicePixelRatio(), page_view.scroll.viewport().devicePixelRatio())
+        finally:
+            window.close()
+
     def test_window_has_app_icon(self):
         """Заголовок окна и панель задач должны показывать иконку приложения."""
         _ensure_app()
