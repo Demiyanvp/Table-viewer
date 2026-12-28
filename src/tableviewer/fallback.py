@@ -173,6 +173,8 @@ def _shape_texts(shape, lines: list[str]) -> None:
         return
     if getattr(shape, "has_chart", False):
         lines.extend(_chart_text_lines(shape))
+        return
+    lines.extend(_smartart_text_lines(shape))
 
 
 def _fmt_chart_value(value) -> str:
@@ -183,6 +185,49 @@ def _fmt_chart_value(value) -> str:
     if fv == int(fv) and abs(fv) < 1e15:
         return str(int(fv))
     return f"{fv:.2f}".rstrip("0").rstrip(".")
+
+
+def _smartart_text_lines(shape) -> list[str]:
+    """Тексты узлов SmartArt (часть diagramData) для поиска."""
+    try:
+        data = None
+        for rel in shape.part.rels.values():
+            if "diagramData" in (rel.reltype or ""):
+                data = rel.target_part.blob
+                break
+        if not data:
+            return []
+        import xml.etree.ElementTree as ET
+
+        def _local(tag: str) -> str:
+            return tag.rsplit("}", 1)[-1]
+
+        lines: list[str] = []
+        for pt in ET.fromstring(data).iter():
+            if _local(pt.tag) != "pt":
+                continue
+            t_elem = None
+            for child in pt:
+                if _local(child.tag) == "t":
+                    t_elem = child
+                    break
+            if t_elem is None:
+                continue
+            paras = []
+            for para in t_elem.iter():
+                if _local(para.tag) != "p":
+                    continue
+                joined = "".join(
+                    n.text or "" for n in para.iter() if _local(n.tag) == "t" and n.text
+                ).strip()
+                if joined:
+                    paras.append(joined)
+            text = "\n".join(paras).strip()
+            if text:
+                lines.append(text)
+        return lines
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _chart_text_lines(shape) -> list[str]:
