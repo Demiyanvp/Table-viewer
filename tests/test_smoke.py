@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_4(self):
-        self.assertEqual(tableviewer.__version__, "1.0.4")
+    def test_version_is_1_0_5(self):
+        self.assertEqual(tableviewer.__version__, "1.0.5")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.4"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.5"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -335,7 +335,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.4"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.5"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
@@ -656,6 +656,9 @@ class GuiSmokeTests(TempDirTestCase):
             self.assertIn("GUI smoke", tab.document.page_text(0))
             action_labels = [a.text() for a in window.findChildren(QAction)]
             self.assertFalse(any("Печат" in label for label in action_labels), action_labels)
+            # Кнопки перелистывания подписаны текстом, а не голыми треугольниками.
+            self.assertIn("Предыдущая", window._prev_button.text())
+            self.assertIn("Следующая", window._next_button.text())
             # Регрессия: «По размеру страницы» раньше срезалась слева
             # (курсор в конце текста + узкий комбобокс).
             self.assertEqual(window._zoom_combo.currentText(), "По размеру страницы")
