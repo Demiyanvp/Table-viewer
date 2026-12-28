@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_5(self):
-        self.assertEqual(tableviewer.__version__, "1.0.5")
+    def test_version_is_1_0_6(self):
+        self.assertEqual(tableviewer.__version__, "1.0.6")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.5"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.6"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -235,6 +235,86 @@ class OfficeFallbackTests(TempDirTestCase):
         self.assertTrue(pages)
         self.assertIn("Privet XLSX", "\n".join(t for _l, t in pages))
 
+    def test_docx_styled_pages(self):
+        """Стилизованный DOCX: заголовок, жирное/цветное, заливка, таблица."""
+        try:
+            import docx
+            from docx.oxml import OxmlElement
+            from docx.oxml.ns import qn
+            from docx.shared import RGBColor
+        except ImportError:
+            self.skipTest("python-docx не установлен")
+        doc = docx.Document()
+        doc.add_heading("Styled Title", level=1)
+        para = doc.add_paragraph()
+        run = para.add_run("red bold")
+        run.bold = True
+        run.font.color.rgb = RGBColor(0xC0, 0x00, 0x00)
+        shaded = doc.add_paragraph("shaded para")
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:fill"), "FFF2CC")
+        shaded._p.get_or_add_pPr().append(shd)
+        table = doc.add_table(rows=2, cols=2)
+        for cell in table.rows[0].cells:
+            tc_pr = cell._tc.get_or_add_tcPr()
+            cell_shd = OxmlElement("w:shd")
+            cell_shd.set(qn("w:val"), "clear")
+            cell_shd.set(qn("w:fill"), "1F4E78")
+            tc_pr.append(cell_shd)
+        table.rows[0].cells[0].text = "Param"
+        table.rows[1].cells[1].text = "Value"
+        path = self.dir / "styled.docx"
+        doc.save(str(path))
+        pages = fallback.docx_styled_pages(path)
+        self.assertTrue(pages)
+        _label, plain, html_text = pages[0]
+        low = html_text.lower()
+        self.assertIn("<h1", low)
+        self.assertIn("font-weight:bold", low)
+        self.assertIn("#c00000", low)          # красный цвет прогона
+        self.assertIn("#fff2cc", low)          # заливка абзаца (w:shd)
+        self.assertIn("#1f4e78", low)          # заливка шапки таблицы
+        self.assertIn("Styled Title", plain)   # текстовый слой для поиска цел
+        self.assertIn("Value", plain)
+
+    def test_xlsx_styled_pages(self):
+        """Стилизованный XLSX: объединённая ячейка, заливки, форматы чисел."""
+        try:
+            import openpyxl
+            from openpyxl.styles import Font, PatternFill
+        except ImportError:
+            self.skipTest("openpyxl не установлен")
+        from datetime import date
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Data"
+        ws.merge_cells("A1:B1")
+        ws["A1"] = "Report"
+        ws["A1"].font = Font(bold=True, color="1F4E78")
+        header = ws["A2"]
+        header.value = "Share"
+        header.font = Font(bold=True, color="FFFFFF")
+        header.fill = PatternFill("solid", fgColor="1F4E78")
+        ws["B2"] = "Date"
+        ws["B2"].font = Font(bold=True, color="FFFFFF")
+        ws["B2"].fill = PatternFill("solid", fgColor="1F4E78")
+        ws["A3"] = 0.75
+        ws["A3"].number_format = "0.0%"
+        ws["B3"] = date(2026, 12, 28)
+        ws["B3"].number_format = "dd.mm.yyyy"
+        path = self.dir / "styled.xlsx"
+        wb.save(str(path))
+        pages = fallback.xlsx_styled_pages(path)
+        self.assertTrue(pages)
+        _label, plain, html_text = pages[0]
+        low = html_text.lower()
+        self.assertIn('colspan="2"', low)      # объединённая ячейка
+        self.assertIn("#1f4e78", low)          # заливка шапки
+        self.assertIn("75.0%", plain)          # процент по формату ячейки
+        self.assertIn("28.12.2026", plain)     # дата по формату dd.mm.yyyy
+
     def test_load_document_pptx_end_to_end(self):
         # Работает с LibreOffice (конвертация) и без него (встроенный разбор).
         try:
@@ -335,7 +415,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.5"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.6"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
@@ -457,6 +537,94 @@ class PptxRenderTests(TempDirTestCase):
             self.assertIn("Заголовок", doc.page_text(0))  # поисковый слой сохранён
         finally:
             doc.close()
+
+    def test_pptx_theme_gradient_freeform(self) -> None:
+        """Цвета темы с модификаторами, градиент и произвольная геометрия."""
+        _ensure_app()
+        from PIL import Image as PILImage
+        from pptx import Presentation
+        from pptx.dml.color import RGBColor
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.oxml import parse_xml
+        from pptx.oxml.ns import qn
+        from pptx.util import Inches
+
+        def set_theme_color(shape, scheme, lum_mod=None):
+            sp_pr = shape.element.spPr
+            solid_fill = sp_pr.find(qn("a:solidFill"))
+            srgb = solid_fill.find(qn("a:srgbClr"))
+            inner = f'<a:lumMod val="{lum_mod}"/>' if lum_mod else ""
+            scheme_el = parse_xml(
+                f'<a:schemeClr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+                f'val="{scheme}">{inner}</a:schemeClr>'
+            )
+            solid_fill.remove(srgb)
+            solid_fill.append(scheme_el)
+
+        def set_gradient(shape):
+            sp_pr = shape.element.spPr
+            for tag in ("a:solidFill", "a:noFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"):
+                el = sp_pr.find(qn(tag))
+                if el is not None:
+                    sp_pr.remove(el)
+            grad = parse_xml(
+                '<a:gradFill xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" rotWithShape="1">'
+                '<a:gsLst>'
+                '<a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs>'
+                '<a:gs pos="100000"><a:schemeClr val="accent1"/></a:gs>'
+                '</a:gsLst><a:lin ang="0" scaled="1"/></a:gradFill>'
+            )
+            ln = sp_pr.find(qn("a:ln"))
+            if ln is not None:
+                ln.addprevious(grad)
+            else:
+                sp_pr.append(grad)
+
+        prs = Presentation()
+        prs.slide_width = Inches(13.333)
+        prs.slide_height = Inches(7.5)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        bg = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, prs.slide_width, prs.slide_height)
+        bg.fill.solid()
+        bg.fill.fore_color.rgb = RGBColor(0x16, 0x2B, 0x52)
+        bg.line.fill.background()
+        themed = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.7), Inches(0.7), Inches(4.5), Inches(1.6))
+        themed.fill.solid()
+        themed.fill.fore_color.rgb = RGBColor(0, 0, 0)
+        themed.line.fill.background()
+        set_theme_color(themed, "accent1", 60000)  # accent1=4F81BD, lumMod 60% -> темнее
+        gradient_shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.7), Inches(2.8), Inches(6), Inches(1.2))
+        gradient_shape.line.fill.background()
+        set_gradient(gradient_shape)
+        builder = slide.shapes.build_freeform(Inches(8.5), Inches(0.7), scale=1.0)
+        builder.add_line_segments([(Inches(10.5), Inches(0.7)), (Inches(10.5), Inches(2.2))], close=True)
+        freeform = builder.convert_to_shape()
+        freeform.fill.solid()
+        freeform.fill.fore_color.rgb = RGBColor(0x27, 0xAE, 0x60)
+        freeform.line.fill.background()
+        path = self.dir / "quality.pptx"
+        prs.save(str(path))
+
+        from tableviewer.pptx_render import render_pptx_slides
+
+        rendered = render_pptx_slides(path, self.dir / "out")
+        self.assertIsNotNone(rendered)
+        with PILImage.open(rendered[0]) as img:
+            self.assertEqual(img.size, (3840, 2160))
+            px = img.load()
+            # тема: синее (b>r), темнее исходного accent1 (79,129,189)
+            themed_px = px[int(3840 * 0.12), int(2160 * 0.17)][:3]
+            self.assertGreater(themed_px[2], themed_px[0])
+            self.assertLess(sum(themed_px), 79 + 129 + 189)
+            # градиент: слева красный, справа синий (accent1)
+            grad_left = px[int(3840 * 0.06), int(2160 * 0.44)][:3]
+            grad_right = px[int(3840 * 0.48), int(2160 * 0.44)][:3]
+            self.assertGreater(grad_left[0], 200)
+            self.assertLess(grad_left[1], 80)
+            self.assertGreater(grad_right[2], grad_right[0])
+            # freeform-треугольник: внутри — зелёный, снаружи — фон слайда
+            self.assertEqual(px[int(3840 * 0.76), int(2160 * 0.20)][:3], (39, 174, 96))
+            self.assertEqual(px[int(3840 * 0.66), int(2160 * 0.26)][:3], (22, 43, 82))
 
 
 class GuiSmokeTests(TempDirTestCase):

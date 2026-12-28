@@ -469,8 +469,32 @@ def _load_textual(path: Path) -> Document:
                     pages=_text_pages_to_infos(fallback.chunk_text(text), monospace=True))
 
 
-def _fallback_office_pages(path: Path, suffix: str) -> tuple[list[PageInfo], list[str]]:
+def _styled_office_pages(path: Path, suffix: str) -> list[tuple[str, str, str]]:
+    """Стилизованный встроенный разбор (DOCX/XLSX/ODT/ODS) с HTML-оформлением."""
+    try:
+        if suffix == ".docx":
+            return fallback.docx_styled_pages(path)
+        if suffix == ".xlsx":
+            return fallback.xlsx_styled_pages(path)
+        if suffix in (".odt", ".ods"):
+            return fallback.odt_styled_pages(path)
+    except Exception:  # noqa: BLE001 - откатываемся к текстовому разбору
+        return []
+    return []
+
+
+def _fallback_office_pages(path: Path, suffix: str) -> tuple[list[PageInfo], list[str], dict[int, str]]:
     warnings: list[str] = []
+    html_pages: dict[int, str] = {}
+    styled = _styled_office_pages(path, suffix)
+    if styled:
+        # Страницы с оформлением (заголовки, заливки, таблицы) вместо голого текста.
+        pages = [
+            PageInfo(index=i, label=label, kind="html", text=text)
+            for i, (label, text, _html_text) in enumerate(styled)
+        ]
+        html_pages = {i: _html_text for i, (_label, _text, _html_text) in enumerate(styled)}
+        return pages, warnings, html_pages
     try:
         if suffix in (".pptx",):
             chunks = fallback.pptx_pages(path)
@@ -496,7 +520,7 @@ def _fallback_office_pages(path: Path, suffix: str) -> tuple[list[PageInfo], lis
     for i, (label, text) in enumerate(chunks):
         pages.append(PageInfo(index=i, label=label, kind="text", text=text,
                               monospace=suffix in (".xlsx", ".xls", ".csv")))
-    return pages, warnings
+    return pages, warnings, html_pages
 
 
 def _try_render_pptx(path: Path, cache: CacheManager, reason: str | None) -> Document | None:
@@ -523,7 +547,7 @@ def _try_render_pptx(path: Path, cache: CacheManager, reason: str | None) -> Doc
         warnings.append(
             f"LibreOffice недоступен/не сконвертировал файл: {reason}. "
             "Показан встроенный рендер слайдов (приближение без LibreOffice: "
-            "нет точных шрифтов/тем и эффектов)."
+            "нет точных шрифтов, диаграмм и сложных эффектов)."
         )
     return Document(
         path=path,
@@ -565,16 +589,18 @@ def _load_office(path: Path, cache: CacheManager) -> Document:
         rendered = _try_render_pptx(path, cache, reason)
         if rendered is not None:
             return rendered
-    # Запасной встроенный парсер.
-    pages, warnings = _fallback_office_pages(path, suffix)
+    # Запасной встроенный парсер (стилизованный HTML при доступности).
+    pages, warnings, html_pages = _fallback_office_pages(path, suffix)
     if reason:
-        warnings.insert(0, f"LibreOffice недоступен/не сконвертировал файл: {reason}. Показан встроенный разбор текста.")
+        detail = "встроенный разбор с оформлением" if html_pages else "встроенный разбор текста"
+        warnings.insert(0, f"LibreOffice недоступен/не сконвертировал файл: {reason}. Показан {detail}.")
     document = Document(
         path=path,
         title=path.name,
         format_label=f"{suffix.lstrip('.')} (встроенный разбор)",
         pages=pages,
         warnings=warnings,
+        html_pages=html_pages,
     )
     return document
 
