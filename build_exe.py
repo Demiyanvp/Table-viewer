@@ -68,6 +68,11 @@ def build_command(clean: bool = True) -> list[str]:
     icon_png = ROOT / "assets" / "tableviewer.png"
     if icon_png.is_file():
         cmd += ["--add-data", f"{icon_png}{os.pathsep}."]
+    # Встроенные шрифты (assets/fonts -> _MEIPASS/fonts): цепочка выбора
+    # «системный шрифт -> встроенный аналог -> ближайший» в pptx_render.
+    fonts_dir = ROOT / "assets" / "fonts"
+    if fonts_dir.is_dir():
+        cmd += ["--add-data", f"{fonts_dir}{os.pathsep}fonts"]
     # PyMuPDF: в разных версиях пакет называется fitz или pymupdf.
     # Собираем только канонический: второй (шим) подтянется импортом,
     # а двойной сбор усложняет и дублирует бинарники MuPDF.
