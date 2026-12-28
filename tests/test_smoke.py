@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_9(self):
-        self.assertEqual(tableviewer.__version__, "1.0.9")
+    def test_version_is_1_0_10(self):
+        self.assertEqual(tableviewer.__version__, "1.0.10")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.9"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.10"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -438,7 +438,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.9"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.10"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
@@ -875,6 +875,215 @@ class PptxRenderTests(TempDirTestCase):
         self.assertIn(resolved, ("Calibri", "Carlito"))
         # Неизвестный шрифт возвращается как есть — Qt подберёт ближайший.
         self.assertEqual(_resolve_font_name("NoSuchFontXYZ", None), "NoSuchFontXYZ")
+
+
+    def test_pptx_placeholder_picture_rendered(self) -> None:
+        """<p:pic>-плейсхолдер (shape_type PLACEHOLDER) тоже рисуется."""
+        _ensure_app()
+        from PIL import Image as PILImage
+        from pptx import Presentation
+        from pptx.util import Inches
+
+        img_path = self.dir / "pic.png"
+        PILImage.new("RGB", (400, 300), (180, 30, 30)).save(str(img_path))
+
+        prs = Presentation()
+        prs.slide_width = Inches(13.333)
+        prs.slide_height = Inches(7.5)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        pic = slide.shapes.add_picture(
+            str(img_path), Inches(1), Inches(1), Inches(6), Inches(4))
+        # Превращаем картинку в <p:pic>-плейсхолдер (ph idx=1), как в боевых файлах.
+        from pptx.oxml.ns import qn
+
+        nv_pr = pic._element.nvPicPr.nvPr
+        nv_pr.append(nv_pr.makeelement(qn("p:ph"), {"idx": "1"}))
+        path = self.dir / "ph_pic.pptx"
+        prs.save(str(path))
+
+        from tableviewer.pptx_render import render_pptx_slides
+
+        rendered = render_pptx_slides(path, self.dir / "ph_pic_out")
+        self.assertIsNotNone(rendered)
+        with PILImage.open(rendered[0]) as img:
+            width, height = img.size
+            cx = int((pic.left + pic.width / 2) / prs.slide_width * width)
+            cy = int((pic.top + pic.height / 2) / prs.slide_height * height)
+            r, g, _b = img.convert("RGB").getpixel((cx, cy))[:3]
+        self.assertGreater(r, 120)
+        self.assertLess(g, 90)
+
+    def test_pptx_exact_line_spacing_overflow(self) -> None:
+        """Точный междустрочный интервал (spcPts) и видимый overflow текста."""
+        _ensure_app()
+        from PIL import Image as PILImage
+        from pptx import Presentation
+        from pptx.dml.color import RGBColor
+        from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE
+        from pptx.util import Inches, Pt
+
+        prs = Presentation()
+        prs.slide_width = Inches(10)
+        prs.slide_height = Inches(7.5)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(0.5))
+        tf = box.text_frame
+        tf.word_wrap = True
+        tf.auto_size = MSO_AUTO_SIZE.NONE
+        tf.vertical_anchor = MSO_ANCHOR.TOP
+        for i in range(8):
+            para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+            para.line_spacing = Pt(17)
+            run = para.add_run()
+            run.text = f"Строка {i} текста для проверки переполнения"
+            run.font.size = Pt(14)
+            run.font.color.rgb = RGBColor(0, 0, 0)
+        path = self.dir / "overflow.pptx"
+        prs.save(str(path))
+
+        from tableviewer.pptx_render import render_pptx_slides
+
+        rendered = render_pptx_slides(path, self.dir / "overflow_out")
+        self.assertIsNotNone(rendered)
+        with PILImage.open(rendered[0]) as img:
+            width, height = img.size
+            px = img.convert("RGB").load()
+
+            def ink(x0, y0, x1, y1):
+                n = 0
+                for yy in range(int(y0 / 7.5 * height), int(y1 / 7.5 * height), 2):
+                    for xx in range(int(x0 / 10 * width), int(x1 / 10 * width), 2):
+                        if sum(px[xx, yy]) < 300:
+                            n += 1
+                return n
+
+            # Первая строка — внутри бокса, нижние строки — ниже него (overflow).
+            self.assertGreater(ink(1.1, 1.05, 3.0, 1.45), 20)
+            self.assertGreater(ink(1.1, 1.7, 3.0, 2.8), 50)
+
+    def test_pptx_rotated_shape(self) -> None:
+        """rotation фигуры поворачивает и заливку, и текст."""
+        _ensure_app()
+        from PIL import Image as PILImage
+        from pptx import Presentation
+        from pptx.dml.color import RGBColor
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.enum.text import PP_ALIGN
+        from pptx.util import Inches, Pt
+
+        prs = Presentation()
+        prs.slide_width = Inches(10)
+        prs.slide_height = Inches(7.5)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        shp = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE, Inches(2), Inches(2), Inches(4), Inches(2))
+        shp.fill.solid()
+        shp.fill.fore_color.rgb = RGBColor(0xC0, 0x00, 0x00)
+        shp.rotation = 45
+        tf = shp.text_frame
+        tf.text = "ПОВОРОТ"
+        para = tf.paragraphs[0]
+        para.alignment = PP_ALIGN.CENTER
+        run = para.runs[0]
+        run.font.size = Pt(28)
+        run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        path = self.dir / "rotated.pptx"
+        prs.save(str(path))
+
+        from tableviewer.pptx_render import render_pptx_slides
+
+        rendered = render_pptx_slides(path, self.dir / "rotated_out")
+        self.assertIsNotNone(rendered)
+        with PILImage.open(rendered[0]) as img:
+            width, height = img.size
+            px = img.convert("RGB").load()
+            # Угол исходного (неповёрнутого) прямоугольника — теперь фон.
+            corner = px[int(2.02 / 10 * width), int(2.02 / 7.5 * height)]
+            self.assertGreater(min(corner), 240, corner)
+            reds = 0
+            for yy in range(int(2.7 / 7.5 * height), int(3.3 / 7.5 * height), 2):
+                for xx in range(int(3.7 / 10 * width), int(4.3 / 10 * width), 2):
+                    r_, g_, _b = px[xx, yy]
+                    if r_ > 140 and g_ < 90:
+                        reds += 1
+            self.assertGreater(reds, 100)
+
+    def test_pptx_smartart_fallback_text(self) -> None:
+        """SmartArt: тексты узлов рисуются списком и попадают в поиск."""
+        _ensure_app()
+        import zipfile
+
+        from PIL import Image as PILImage
+        from pptx import Presentation
+
+        prs = Presentation()
+        prs.slides.add_slide(prs.slide_layouts[6])
+        src = self.dir / "smart_base.pptx"
+        prs.save(str(src))
+
+        data_xml = (
+            '<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"'
+            ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dgm:ptLst>'
+            '<dgm:pt modelId="1"><dgm:t><a:p><a:r><a:rPr lang="ru-RU"/>'
+            '<a:t>Производство</a:t></a:r></a:p></dgm:t></dgm:pt>'
+            '<dgm:pt modelId="2"><dgm:t><a:p><a:r><a:rPr lang="ru-RU"/>'
+            '<a:t>Обмен</a:t></a:r></a:p></dgm:t></dgm:pt>'
+            '</dgm:ptLst><dgm:cxnLst/></dgm:dataModel>'
+        )
+        frame = (
+            '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="SmartArt"/>'
+            '<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>'
+            '<p:nvPr/></p:nvGraphicFramePr>'
+            '<p:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="3657600"/></p:xfrm>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">'
+            '<dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"'
+            ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+            ' r:dm="rId5" r:lo="rId6" r:qs="rId7" r:cs="rId8"/>'
+            '</a:graphicData></a:graphic></p:graphicFrame>'
+        )
+        dst = self.dir / "smart.pptx"
+        with zipfile.ZipFile(src) as zin, \
+                zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "ppt/slides/slide1.xml":
+                    xml = data.decode("utf-8")
+                    assert "</p:spTree>" in xml
+                    xml = xml.replace("</p:spTree>", frame + "</p:spTree>")
+                    data = xml.encode("utf-8")
+                elif item.filename == "ppt/slides/_rels/slide1.xml.rels":
+                    xml = data.decode("utf-8")
+                    rel = ('<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/'
+                           'officeDocument/2006/relationships/diagramData" '
+                           'Target="../diagrams/data1.xml"/>')
+                    xml = xml.replace("</Relationships>", rel + "</Relationships>")
+                    data = xml.encode("utf-8")
+                zout.writestr(item.filename, data)
+            zout.writestr("ppt/diagrams/data1.xml", data_xml)
+
+        from tableviewer.pptx_render import _diagram_texts_from_xml, render_pptx_slides
+
+        self.assertEqual(
+            _diagram_texts_from_xml(data_xml.encode("utf-8")), ["Производство", "Обмен"])
+
+        from tableviewer.fallback import pptx_pages
+
+        texts = "\n".join(body for _title, body in pptx_pages(dst))
+        self.assertIn("Производство", texts)
+        self.assertIn("Обмен", texts)
+
+        rendered = render_pptx_slides(dst, self.dir / "smart_out")
+        self.assertIsNotNone(rendered)
+        with PILImage.open(rendered[0]) as img:
+            width, height = img.size
+            px = img.convert("RGB").load()
+            ink = 0
+            for yy in range(int(1 / 7.5 * height), int(5 / 7.5 * height), 3):
+                for xx in range(int(1 / 10 * width), int(9 / 10 * width), 3):
+                    if sum(px[xx, yy]) < 200:
+                        ink += 1
+            self.assertGreater(ink, 200)
+
 
 
 class GuiSmokeTests(TempDirTestCase):

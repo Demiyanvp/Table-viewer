@@ -15,7 +15,7 @@ on:
       tag:
         description: "Тег релиза, например v1.0.0 (создастся, если его нет)"
         required: true
-        default: "v1.0.9"
+        default: "v1.0.10"
         type: string
       prerelease:
         description: "Пометить релиз как pre-release"

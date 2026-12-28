@@ -10,12 +10,16 @@
 
 ![TableViewer: PDF с боковой панелью миниатюр](assets/screenshot.png)
 
-Версия 1.0.9 · Файловая версия .exe: **1.0.9.0** · Windows 10/11 x64
+Версия 1.0.10 · Файловая версия .exe: **1.0.10.0** · Windows 10/11 x64
 
-Что нового в 1.0.9: таблицы в презентациях с объединёнными ячейками
-рендерятся правильно — раньше текст сжимался в одну под-ячейку (и мог
-обрезаться), а внутри объединённой области оставались лишние границы.
-В 1.0.8: в программу встроены основные шрифты презентаций
+Что нового в 1.0.10: исправлен показ файлов, где часть слайдов выглядела пустой
+или с обрезанным текстом: картинки в плейсхолдерах слайдов теперь рисуются,
+текст длиннее фигуры больше не обрезается (как в PowerPoint), корректно
+учитывается точный междустрочный интервал и поворот фигур, а текст
+SmartArt-диаграмм показывается списком. В 1.0.9: таблицы в презентациях
+с объединёнными ячейками рендерятся правильно — раньше текст сжимался
+в одну под-ячейку (и мог обрезаться), а внутри объединённой области
+оставались лишние границы. В 1.0.8: в программу встроены основные шрифты презентаций
 (Carlito≈Calibri, Caladea≈Cambria, Tinos≈Times New Roman, Cousine≈Courier New,
 Gelasio≈Georgia, Comic Neue≈Comic Sans MS, DejaVu для Verdana/Consolas и др.).
 Шрифт выбирается по цепочке: сначала установленный в Windows, затем встроенный
@@ -67,7 +71,7 @@ Selected-вариант иконки миниатюры); встроенный �
 
 ## Быстрый старт
 
-1. Скачайте из релиза v1.0.9 установщик `TableViewer-Setup-1.0.9.exe`
+1. Скачайте из релиза v1.0.10 установщик `TableViewer-Setup-1.0.10.exe`
    (ставит программу в `%LOCALAPPDATA%\Programs\TableViewer` без прав администратора,
    опционально создаёт ярлык и сопоставляет форматы файлов с TableViewer) —
    или портативный `TableViewer.exe` (или `.zip` + `SHA256SUMS.txt`), установка не требуется.
@@ -178,7 +182,7 @@ pyinstaller --onefile --windowed --clean --noconfirm ^
 ```
 
 - `version_info.txt` задаёт метаданные .exe: FileVersion/ProductVersion =
-  `1.0.9.0`, CompanyName/ProductName = `TableViewer` (синхронны с
+  `1.0.10.0`, CompanyName/ProductName = `TableViewer` (синхронны с
   `src/tableviewer/__init__.py` — workflow проверяет совпадение с тегом).
 - `--paths src` и запуск через корневой `main.py` решают вопрос путей
   пакетов и в dev-режиме, и внутри onefile (ресурсная папка PyInstaller);
@@ -191,8 +195,8 @@ pyinstaller --onefile --windowed --clean --noconfirm ^
 
 ```bat
 choco install innosetup -y
-iscc /DAppVersion=1.0.9 packaging\TableViewer.iss
-:: результат: dist\installer\TableViewer-Setup-1.0.9.exe
+iscc /DAppVersion=1.0.10 packaging\TableViewer.iss
+:: результат: dist\installer\TableViewer-Setup-1.0.10.exe
 ```
 
 Скрипт — [`packaging/TableViewer.iss`](packaging/TableViewer.iss): per-user
@@ -221,7 +225,7 @@ DOCX/ODT/PPTX/XLSX, сквозное открытие PPTX, настройки, 
 .
 ├── main.py                     # точка входа (dev-запуск и PyInstaller)
 ├── build_exe.py                # сборка onefile .exe (PyInstaller)
-├── version_info.txt            # метаданные .exe (версия 1.0.9.0)
+├── version_info.txt            # метаданные .exe (версия 1.0.10.0)
 ├── requirements.txt            # PySide6, PyMuPDF, python-pptx/docx, openpyxl, Pillow
 ├── requirements-build.txt      # + PyInstaller, ruff, PyYAML
 ├── pyproject.toml              # метаданные пакета, конфиг ruff
@@ -229,7 +233,7 @@ DOCX/ODT/PPTX/XLSX, сквозное открытие PPTX, настройки, 
 ├── scripts/make_icon.py        # генерация иконки из векторной идеи
 ├── packaging/TableViewer.iss   # Inno Setup: установщик TableViewer-Setup-<версия>.exe
 ├── src/tableviewer/
-│   ├── __init__.py             # __version__ = "1.0.9" (без импорта Qt)
+│   ├── __init__.py             # __version__ = "1.0.10" (без импорта Qt)
 │   ├── __main__.py             # --help/--version/--self-check до GUI
 │   ├── app.py                  # QApplication, тема, запуск
 │   ├── main_window.py          # вкладки, меню, поиск, масштаб, recent, drag-and-drop
@@ -246,17 +250,17 @@ DOCX/ODT/PPTX/XLSX, сквозное открытие PPTX, настройки, 
 └── .github/workflows/release.yml
 ```
 
-## Релиз v1.0.9 через GitHub Actions
+## Релиз v1.0.10 через GitHub Actions
 
 Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml)
 запускается по тегу `v*` или вручную (`workflow_dispatch`) на `windows-latest`:
 
 1. Устанавливает зависимости, проверяет, что тег совпадает с версией пакета,
    гоняет `compileall`, `ruff` и smoke-тесты.
-2. Собирает `TableViewer.exe` (`--onefile --windowed`, иконка, version-info 1.0.9.0)
+2. Собирает `TableViewer.exe` (`--onefile --windowed`, иконка, version-info 1.0.10.0)
    и установщик `TableViewer-Setup-<версия>.exe` (Inno Setup, `packaging/TableViewer.iss`).
 3. Проверяет артефакты: существуют, не пустые (>1 МБ), FileVersion =
-   `<версия>.0` (для v1.0.9 — `1.0.9.0`), запускает `--version`, `--help`,
+   `<версия>.0` (для v1.0.10 — `1.0.10.0`), запускает `--version`, `--help`,
    `--self-check` замороженного .exe и требует код выхода 0.
 4. Складывает в `dist` архив `TableViewer-<тег>-windows-x64.zip` (.exe + README)
    и `SHA256SUMS.txt` (включая установщик), загружает их как workflow-артефакт и публикует
@@ -280,17 +284,17 @@ cd Table-viewer
 git checkout main && git pull
 
 # 2) Тег и push — это запустит workflow сборки и публикации релиза
-git tag -a v1.0.9 -m "TableViewer v1.0.9"
-git push origin v1.0.9
+git tag -a v1.0.10 -m "TableViewer v1.0.10"
+git push origin v1.0.10
 
 # 3) Наблюдаем за workflow и проверяем релиз
 gh run list --workflow release.yml --limit 3
 gh run watch
-gh release view v1.0.9 --json tagName,name,assets
+gh release view v1.0.10 --json tagName,name,assets
 ```
 
 Альтернатива без локального тега: GitHub → **Actions → Release → Run workflow**,
-выбрать ветку с кодом, в поле `tag` оставить `v1.0.9` — workflow создаст тег
+выбрать ветку с кодом, в поле `tag` оставить `v1.0.10` — workflow создаст тег
 и релиз сам.
 
 ### Права, которые стоит проверить в репозитории
@@ -322,7 +326,7 @@ gh release view v1.0.9 --json tagName,name,assets
   похожий.
   Установка LibreOffice не входит в .exe — это внешняя зависимость (~300 МБ).
 - Поиск (`Ctrl+F`) работает там, где есть текстовый слой. Сканированные PDF
-  и изображения не распознаются (OCR в v1.0.9 нет): поиск по ним не найдёт текст.
+  и изображения не распознаются (OCR в v1.0.10 нет): поиск по ним не найдёт текст.
 - `.ppt` (бинарный PowerPoint 97-2003) и `.doc` без LibreOffice показывают
   только извлечённые строки текста. Рекомендуется конвертировать такие файлы
   в .pptx/.docx или установить LibreOffice.
@@ -354,7 +358,7 @@ gh release view v1.0.9 --json tagName,name,assets
       в TableViewer (дата изменения исходника при просмотре не меняется).
 - [ ] Печати нет: в меню «Файл» нет пункта печати, на тулбаре нет кнопки печати,
       `Ctrl+P` ничего не делает, контекстное меню страницы не содержит печати.
-- [ ] CLI: `TableViewer.exe --version` печатает `TableViewer 1.0.9`, `--help` работает.
+- [ ] CLI: `TableViewer.exe --version` печатает `TableViewer 1.0.10`, `--help` работает.
 
 ## Лицензия
 

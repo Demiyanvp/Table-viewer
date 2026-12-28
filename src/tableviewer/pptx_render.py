@@ -1068,7 +1068,7 @@ def _bullet_prefix(para, counters: dict, lvl_style: dict | None = None) -> str:
 
 def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None,
                      style_levels=None, theme_fonts=None, bold_default=None,
-                     anchor_override=None) -> None:
+                     anchor_override=None, overflow_visible: bool = False) -> None:
     from PySide6.QtGui import QFont, QTextDocument
 
     if not (text_frame.text or "").strip():
@@ -1123,7 +1123,30 @@ def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None
                 style += f"margin-bottom:{lvl['spc_aft_pt'] * scale:.1f}px;"
             line_spacing = para.line_spacing or lvl.get("ln_spc")
             if line_spacing:
-                style += f"line-height:{float(line_spacing) * line_factor:.3f};"
+                if isinstance(line_spacing, float):
+                    # Множитель междустрочного интервала (1.5 и т.п.).
+                    style += f"line-height:{line_spacing * line_factor:.3f};"
+                else:
+                    # Точное значение a:lnSpc/a:spcPts — python-pptx отдаёт
+                    # Length в EMU; Qt понимает line-height в % от кегля.
+                    try:
+                        _ls_pt = float(line_spacing) / 12700.0
+                    except (TypeError, ValueError):
+                        _ls_pt = 0.0
+                    if _ls_pt > 0:
+                        # % считаем от максимального кегля абзаца (Qt берёт
+                        # line-height в % от шрифта абзаца).
+                        _base_pt = 18.0
+                        try:
+                            _sizes = [
+                                r.font.size.pt for r in para.runs if r.font.size is not None
+                            ]
+                            if _sizes:
+                                _base_pt = max(_sizes)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        _pct = _ls_pt * line_factor / _base_pt * 100.0
+                        style += f"line-height:{_pct:.0f}%;"
         except Exception:  # noqa: BLE001
             pass
         prefix = _bullet_prefix(para, counters, lvl)
@@ -1182,13 +1205,42 @@ def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None
     if not parts:
         return
 
+    # wrap="none": текст в одну строку без переноса (как в PowerPoint,
+    # длинная строка просто выходит за пределы фигуры).
+    wrap_none = False
+    try:
+        from pptx.oxml.ns import qn as _qn
+
+        _body_pr = text_frame._txBody.find(_qn("a:bodyPr"))
+        wrap_none = _body_pr is not None and _body_pr.get("wrap") == "none"
+    except Exception:  # noqa: BLE001
+        wrap_none = False
+    first_align = "left"
+    if wrap_none:
+        for _para in text_frame.paragraphs:
+            if (_para.text or "").strip():
+                try:
+                    _nm = getattr(_para.alignment, "name", "") or ""
+                except Exception:  # noqa: BLE001
+                    _nm = ""
+                first_align = {"CENTER": "center", "RIGHT": "right"}.get(_nm, "left")
+                break
+
     doc = QTextDocument()
     font = QFont(_resolve_font_name("Calibri", theme_fonts) or "Calibri")
     font.setPixelSize(int(default_px))
     doc.setDefaultFont(font)
     doc.setDefaultStyleSheet("p { margin: 0; }")
+    if wrap_none:
+        from PySide6.QtGui import QTextOption
+
+        _opt = QTextOption()
+        _opt.setWrapMode(QTextOption.WrapMode.NoWrap)
+        doc.setDefaultTextOption(_opt)
+        doc.setTextWidth(1000000.0)
     doc.setHtml("".join(parts))
-    doc.setTextWidth(inner.width())
+    if not wrap_none:
+        doc.setTextWidth(inner.width())
     doc_height = doc.size().height()
 
     anchor_name = anchor_override or ""
@@ -1199,13 +1251,23 @@ def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None
             anchor_name = ""
     y = inner.y()
     if anchor_name == "MIDDLE":
-        y += max(0.0, (inner.height() - doc_height) / 2)
+        _off = (inner.height() - doc_height) / 2
+        y += _off if overflow_visible else max(0.0, _off)
     elif anchor_name == "BOTTOM":
-        y += max(0.0, inner.height() - doc_height)
+        _off = inner.height() - doc_height
+        y += _off if overflow_visible else max(0.0, _off)
+    x = inner.x()
+    if wrap_none:
+        _doc_w = doc.size().width()
+        if first_align == "center":
+            x += (inner.width() - _doc_w) / 2
+        elif first_align == "right":
+            x += inner.width() - _doc_w
 
     painter.save()
-    painter.setClipRect(rect)
-    painter.translate(inner.x(), y)
+    if not overflow_visible:
+        painter.setClipRect(rect)
+    painter.translate(x, y)
     doc.drawContents(painter)
     painter.restore()
 
@@ -1505,14 +1567,42 @@ def _draw_picture(painter, shape, rect) -> None:
     from PySide6.QtCore import QRectF
     from PySide6.QtGui import QImage
 
+    blob = None
     try:
-        image = QImage.fromData(shape.image.blob)
+        blob = shape.image.blob
+    except Exception:  # noqa: BLE001
+        try:
+            from pptx.oxml.ns import qn
+
+            blip = shape.element.find(".//" + qn("a:blip"))
+            rid = blip.get(qn("r:embed")) if blip is not None else None
+            if rid:
+                blob = shape.part.rels[rid].target_part.blob
+        except Exception:  # noqa: BLE001
+            blob = None
+    if not blob:
+        return
+    try:
+        image = QImage.fromData(blob)
         if image.isNull():
             return
-        cl = float(shape.crop_left or 0.0)
-        ct = float(shape.crop_top or 0.0)
-        cr = float(shape.crop_right or 0.0)
-        cb = float(shape.crop_bottom or 0.0)
+        cl = ct = cr = cb = 0.0
+        try:
+            from pptx.oxml.ns import qn
+
+            src_rect = shape.element.find(".//" + qn("a:srcRect"))
+            if src_rect is not None:
+                cl = int(src_rect.get("l") or 0) / 100000.0
+                ct = int(src_rect.get("t") or 0) / 100000.0
+                cr = int(src_rect.get("r") or 0) / 100000.0
+                cb = int(src_rect.get("b") or 0) / 100000.0
+            else:
+                cl = float(shape.crop_left or 0.0)
+                ct = float(shape.crop_top or 0.0)
+                cr = float(shape.crop_right or 0.0)
+                cb = float(shape.crop_bottom or 0.0)
+        except Exception:  # noqa: BLE001
+            pass
         src = QRectF(
             cl * image.width(),
             ct * image.height(),
@@ -2112,7 +2202,180 @@ def _placeholder_idx(shape) -> int | None:
         return None
 
 
+def _is_picture_shape(shape) -> bool:
+    """Картинка: <p:pic> (в т.ч. плейсхолдер) или graphicFrame с картинкой."""
+    try:
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        tag = shape.element.tag.rsplit("}", 1)[-1]
+    except Exception:  # noqa: BLE001
+        return False
+    if tag == "pic":
+        return True
+    if tag == "graphicFrame":
+        try:
+            return "2006/picture" in shape.element.xml
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
+def _diagram_texts_from_xml(data: bytes) -> list[str]:
+    """Тексты узлов SmartArt из части diagramData (по порядку узлов)."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.fromstring(data)
+    except Exception:  # noqa: BLE001
+        return []
+    texts: list[str] = []
+    for pt in root.iter():
+        if _local(pt.tag) != "pt":
+            continue
+        t_elem = None
+        for child in pt:
+            if _local(child.tag) == "t":
+                t_elem = child
+                break
+        if t_elem is None:
+            continue
+        paras: list[str] = []
+        for para in t_elem.iter():
+            if _local(para.tag) != "p":
+                continue
+            joined = "".join(
+                n.text or "" for n in para.iter() if _local(n.tag) == "t" and n.text
+            ).strip()
+            if joined:
+                paras.append(joined)
+        text = "\n".join(paras).strip()
+        if text:
+            texts.append(text)
+    return texts
+
+
+def _smartart_texts(shape) -> list[str]:
+    try:
+        rels = shape.part.rels
+    except Exception:  # noqa: BLE001
+        return []
+    for rel in rels.values():
+        if "diagramData" in (rel.reltype or ""):
+            try:
+                return _diagram_texts_from_xml(rel.target_part.blob)
+            except Exception:  # noqa: BLE001
+                return []
+    return []
+
+
+def _is_diagram_shape(shape) -> bool:
+    try:
+        if shape.element.tag.rsplit("}", 1)[-1] != "graphicFrame":
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(_smartart_texts(shape))
+
+
+def _draw_smartart_fallback(painter, shape, rect, scale, ctx=None) -> None:
+    """SmartArt: полная отрисовка недоступна — показываем тексты узлов списком."""
+    import html as _html
+
+    from PySide6.QtGui import QBrush, QColor, QFont, QPainterPath, QPen, QTextDocument
+
+    texts = _smartart_texts(shape)
+    if not texts:
+        return
+    theme = (ctx or {}).get("theme")
+    text_color = _scheme_color("tx1", theme)
+    if text_color is None or text_color.lightness() > 200:
+        text_color = QColor(26, 26, 26)
+    font_name = _resolve_font_name("Calibri", (ctx or {}).get("theme_fonts")) or "Calibri"
+    inner_w = rect.width() * 0.92
+
+    def build_doc(size_pt: float):
+        size_px = max(8.0, size_pt * scale)
+        doc = QTextDocument()
+        font = QFont(font_name)
+        font.setPixelSize(int(size_px))
+        doc.setDefaultFont(font)
+        doc.setDefaultStyleSheet("p { margin: 0; }")
+        color_hex = f"#{text_color.name()[1:]}"
+        paras = []
+        for text in texts:
+            body = "<br/>".join(_html.escape(part) for part in text.split("\n"))
+            paras.append(
+                f'<p style="text-align:center;color:{color_hex};'
+                f'font-size:{size_px:.1f}px;margin-bottom:{0.35 * size_px:.1f}px;">'
+                f"• {body}</p>"
+            )
+        doc.setHtml("".join(paras))
+        doc.setTextWidth(inner_w)
+        return doc
+
+    doc = None
+    for size_pt in (20.0, 16.0, 13.0, 11.0, 9.0, 7.5):
+        doc = build_doc(size_pt)
+        if doc.size().height() <= rect.height() * 0.92:
+            break
+    if doc is None:
+        return
+    # Подложка: без неё список теряется на пёстром фоне слайда.
+    plate = QPainterPath()
+    plate.addRoundedRect(rect.adjusted(2, 2, -2, -2), 12 * scale, 12 * scale)
+    painter.fillPath(plate, QBrush(QColor(255, 255, 255, 242)))
+    painter.strokePath(plate, QPen(QColor(160, 160, 160), max(1.0, 1.2 * scale)))
+    painter.save()
+    painter.setClipRect(rect)
+    x = rect.x() + (rect.width() - inner_w) / 2
+    y = rect.y() + max(0.0, (rect.height() - doc.size().height()) / 2)
+    painter.translate(x, y)
+    doc.drawContents(painter)
+    painter.restore()
+
+
 def _draw_shape(painter, shape, scale, ctx=None) -> None:
+    """Поворот фигуры (rotation в градусах) вокруг её центра + делегирование."""
+    rot = 0.0
+    try:
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        if shape.shape_type != MSO_SHAPE_TYPE.LINE:
+            rot = float(shape.rotation or 0.0) % 360.0
+    except Exception:  # noqa: BLE001
+        rot = 0.0
+    if not rot:
+        _draw_shape_unrotated(painter, shape, scale, ctx)
+        return
+    from PySide6.QtCore import QRectF
+
+    try:
+        rect = QRectF(
+            _pt(shape.left) * scale,
+            _pt(shape.top) * scale,
+            _pt(shape.width) * scale,
+            _pt(shape.height) * scale,
+        )
+    except Exception:  # noqa: BLE001
+        _draw_shape_unrotated(painter, shape, scale, ctx)
+        return
+    painter.save()
+    try:
+        center = rect.center()
+        painter.translate(center.x(), center.y())
+        painter.rotate(rot)
+        painter.translate(-center.x(), -center.y())
+        _draw_shape_unrotated(painter, shape, scale, ctx)
+    finally:
+        painter.restore()
+
+
+def _draw_shape_unrotated(painter, shape, scale, ctx=None) -> None:
     from PySide6.QtCore import QRectF, Qt
     from PySide6.QtGui import QBrush, QColor, QPen, QTransform
 
@@ -2169,11 +2432,14 @@ def _draw_shape(painter, shape, scale, ctx=None) -> None:
     if getattr(shape, "has_table", False):
         _draw_table(painter, shape, rect, scale, theme, (ctx or {}).get("table_styles"))
         return
-    if shape_type == MSO_SHAPE_TYPE.PICTURE:
+    if _is_picture_shape(shape):
         _draw_picture(painter, shape, rect)
         return
     if getattr(shape, "has_chart", False):
         _draw_chart(painter, shape, rect, scale, ctx)
+        return
+    if _is_diagram_shape(shape):
+        _draw_smartart_fallback(painter, shape, rect, scale, ctx)
         return
 
     path = _shape_path(shape, rect)
@@ -2236,6 +2502,7 @@ def _draw_shape(painter, shape, scale, ctx=None) -> None:
             painter, text_frame, rect, scale, default, theme,
             style_levels=_shape_style_levels(shape, ctx),
             theme_fonts=(ctx or {}).get("theme_fonts"),
+            overflow_visible=True,
         )
 
 

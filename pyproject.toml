@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tableviewer"
-version = "1.0.9"
+version = "1.0.10"
 description = "Лёгкий read-only просмотрщик документов для Windows (PDF, PPTX, DOCX, XLSX, TXT, изображения, CBZ) без функции печати"
 readme = "README.md"
 requires-python = ">=3.10"
