@@ -95,8 +95,19 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONIOENCODING: utf-8
         run: |
-          python -m unittest discover -s tests -v
-          if ($LASTEXITCODE -ne 0) { throw "smoke tests failed" }
+          $out = python -m unittest discover -s tests -v 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            $lines = $out -split "`r?`n"
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match '^(FAIL|ERROR):') {
+                $end = [Math]::Min($i + 8, $lines.Count - 1)
+                $block = ($lines[$i..$end] -join '%0A')
+                Write-Host "::error::$block"
+              }
+            }
+            throw "smoke tests failed"
+          }
 
       - name: Build TableViewer.exe (PyInstaller, onefile, windowed)
         shell: pwsh
