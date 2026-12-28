@@ -723,13 +723,26 @@ class PptxRenderTests(TempDirTestCase):
 
         with PILImage.open(rendered[0]) as img:
             px = img.load()
-            # Заголовок мастер-стиля 44pt: тёмные строки занимают >100px по высоте.
-            rows = [y for y in range(0, iy(1.6), 2)
-                    if any(sum(px[x, y][:3]) < 300 for x in range(ix(4), ix(9.4), 4))]
-            self.assertTrue(rows)
-            # 44pt мастер-стиля: высота глифов >> 18pt дефолта (порог с запасом
-            # на разные шрифтовые метрики платформ: Linux-подмена vs Calibri).
-            self.assertGreater(max(rows) - min(rows), 80)
+            # Заголовок мастер-стиля 44pt: тёмные строки занимают >80px по высоте.
+            # Сканируем всю ширину верхней полосы и кладём bbox в сообщение —
+            # чтобы падение на другой платформе сразу показывало, где текст.
+            min_x = min_y = None
+            max_x = max_y = -1
+            for y in range(0, iy(1.9), 3):
+                for x in range(0, 3840, 6):
+                    if sum(px[x, y][:3]) < 300:
+                        if min_x is None or x < min_x:
+                            min_x = x
+                        if min_y is None or y < min_y:
+                            min_y = y
+                        max_x = max(max_x, x)
+                        max_y = max(max_y, y)
+            self.assertIsNotNone(min_x, "нет тёмного текста в верхней полосе слайда 1")
+            span_y = max_y - min_y
+            self.assertGreater(
+                span_y, 80,
+                f"title ink bbox x={min_x / 288:.2f}..{max_x / 288:.2f}in "
+                f"y={min_y / 288:.2f}..{max_y / 288:.2f}in span_y={span_y}px")
             # Маркеры списка из bodyStyle: тёмные точки левее текста абзацев.
             bullet_ink = 0
             for y in range(iy(2.2), iy(4.6), 2):
