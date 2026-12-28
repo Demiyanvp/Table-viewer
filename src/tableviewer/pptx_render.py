@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import html
+import sys
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -121,17 +122,117 @@ def _theme_fonts(path: Path) -> dict[str, str]:
     return fonts
 
 
+# --- встроенные шрифты и цепочка выбора -------------------------------------
+#
+# Порядок выбора шрифта для текста слайда:
+#   1) шрифт, уже установленный на компьютере пользователя (системный);
+#   2) встроенный в программу свободный шрифт с той же метрикой
+#      (Carlito = Calibri, Caladea = Cambria, Tinos = Times New Roman и т.д.);
+#   3) имя как есть — Qt сам подберёт ближайший похожий.
+# Встроенные файлы лежат в assets/fonts (в exe — sys._MEIPASS/fonts).
+
+_BUNDLED_FONT_ALIASES = {
+    "calibri": "Carlito",
+    "calibri light": "Carlito",
+    "cambria": "Caladea",
+    "cambria math": "Caladea",
+    "times new roman": "Tinos",
+    "times": "Tinos",
+    "courier new": "Cousine",
+    "courier": "Cousine",
+    "georgia": "Gelasio",
+    "comic sans ms": "Comic Neue",
+    "comic sans": "Comic Neue",
+    "verdana": "DejaVu Sans",
+    "tahoma": "DejaVu Sans",
+    "microsoft sans serif": "DejaVu Sans",
+    "trebuchet ms": "DejaVu Sans",
+    "franklin gothic medium": "DejaVu Sans",
+    "lucida sans unicode": "DejaVu Sans",
+    "helvetica": "DejaVu Sans",
+    "segoe ui": "Carlito",
+    "consolas": "DejaVu Sans Mono",
+    "lucida console": "DejaVu Sans Mono",
+    "garamond": "DejaVu Serif",
+    "book antiqua": "DejaVu Serif",
+    "palatino linotype": "DejaVu Serif",
+}
+
+_bundled_fonts_registered = False
+
+
+def _bundled_fonts_dir() -> Path | None:
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "fonts")
+    try:
+        candidates.append(Path(__file__).resolve().parents[2] / "assets" / "fonts")
+    except Exception:  # noqa: BLE001
+        pass
+    for candidate in candidates:
+        try:
+            if candidate.is_dir():
+                return candidate
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _register_bundled_fonts() -> None:
+    """Регистрирует встроенные TTF в Qt (идемпотентно)."""
+    global _bundled_fonts_registered
+    if _bundled_fonts_registered:
+        return
+    _bundled_fonts_registered = True
+    try:
+        from PySide6.QtGui import QFontDatabase
+    except Exception:  # noqa: BLE001
+        return
+    fonts_dir = _bundled_fonts_dir()
+    if fonts_dir is None:
+        return
+    for font_file in sorted(fonts_dir.glob("*.ttf")):
+        try:
+            QFontDatabase.addApplicationFont(str(font_file))
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _font_available(name: str | None) -> bool:
+    if not name:
+        return False
+    try:
+        from PySide6.QtGui import QFontDatabase
+
+        return QFontDatabase.hasFamily(name)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _resolve_font_name(name, theme_fonts: dict[str, str] | None) -> str | None:
-    """Тематический шрифт (+mj-lt/+mn-lt/...) -> имя из темы или как есть."""
+    """Шрифт по цепочке: системный -> встроенный аналог -> как есть (Qt подберёт)."""
     if not name:
         return None
-    if name.startswith("+mj") and theme_fonts and theme_fonts.get("major"):
-        return theme_fonts["major"]
-    if name.startswith("+mn") and theme_fonts and theme_fonts.get("minor"):
-        return theme_fonts["minor"]
     if name.startswith("+"):
+        themed = None
+        if theme_fonts:
+            if name.startswith("+mj"):
+                themed = theme_fonts.get("major")
+            elif name.startswith("+mn"):
+                themed = theme_fonts.get("minor")
+        if themed and not themed.startswith("+"):
+            return _resolve_font_name(themed, theme_fonts)
         return None
-    return name
+    clean = name.strip().strip("'\"")
+    if not clean:
+        return None
+    if _font_available(clean):
+        return clean
+    alias = _BUNDLED_FONT_ALIASES.get(clean.lower())
+    if alias and _font_available(alias):
+        return alias
+    return clean
 
 
 def _scheme_color(scheme_name: str, theme: dict[str, str] | None):
@@ -1082,7 +1183,7 @@ def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None
         return
 
     doc = QTextDocument()
-    font = QFont("Calibri")
+    font = QFont(_resolve_font_name("Calibri", theme_fonts) or "Calibri")
     font.setPixelSize(int(default_px))
     doc.setDefaultFont(font)
     doc.setDefaultStyleSheet("p { margin: 0; }")
@@ -1532,8 +1633,10 @@ def _draw_chart(painter, shape, rect, scale, ctx=None) -> None:
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawRect(rect)
 
+    chart_font_name = _resolve_font_name("Calibri", (ctx or {}).get("theme_fonts")) or "Calibri"
+
     def make_font(pt_size: float, bold: bool = False) -> QFont:
-        font = QFont("Calibri")
+        font = QFont(chart_font_name)
         font.setPixelSize(max(6, int(round(pt_size * scale))))
         font.setBold(bold)
         return font
@@ -2135,11 +2238,12 @@ def _is_placeholder_shape(shape) -> bool:
         return False
 
 
-def render_pptx_slides(path: Path, output_dir: Path, target_width: int = 3840) -> list[Path] | None:
+def render_pptx_slides(path: Path, output_dir: Path, target_width: int = 5120) -> list[Path] | None:
     """Рендерит слайды PPTX в PNG в output_dir. None при неудаче/нет библиотек.
 
-    target_width по умолчанию 3840: школьные доски часто 4K, и рендер
-    мельче ширины экрана при показе растягивается с мылом.
+    target_width по умолчанию 5120: с запасом под 4K-доски и телевизоры —
+    рендер мельче экрана при показе растягивается с мылом, а небольшой
+    запас даёт резкую картинку и при даунскейле в окне.
     """
     try:
         from pptx import Presentation
@@ -2147,6 +2251,7 @@ def render_pptx_slides(path: Path, output_dir: Path, target_width: int = 3840) -
         from PySide6.QtGui import QColor, QImage, QPainter
     except Exception:  # noqa: BLE001
         return None
+    _register_bundled_fonts()
     try:
         prs = Presentation(str(path))
     except Exception:  # noqa: BLE001

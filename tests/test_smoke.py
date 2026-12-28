@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_7(self):
-        self.assertEqual(tableviewer.__version__, "1.0.7")
+    def test_version_is_1_0_8(self):
+        self.assertEqual(tableviewer.__version__, "1.0.8")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.7"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.8"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -438,7 +438,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.7"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.8"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
@@ -542,17 +542,17 @@ class PptxRenderTests(TempDirTestCase):
             self.assertEqual(page.kind, "image")  # не голый текст, как раньше
             self.assertIsNotNone(page.image_path)
             with PILImage.open(page.image_path) as img:
-                self.assertEqual(img.size, (3840, 2160))
+                self.assertEqual(img.size, (5120, 2880))
                 px = img.load()
-                self.assertEqual(px[72, 72][:3], (22, 43, 82))          # тёмный фон
-                self.assertEqual(px[633, 1080][:3], (242, 184, 12))     # жёлтый rounded-rect
-                self.assertEqual(px[1728, 1080][:3], (192, 57, 43))     # красный овал
-                self.assertEqual(px[1497, 1641][:3], (192, 57, 43))     # красная ячейка таблицы
+                self.assertEqual(px[96, 96][:3], (22, 43, 82))          # тёмный фон
+                self.assertEqual(px[844, 1440][:3], (242, 184, 12))     # жёлтый rounded-rect
+                self.assertEqual(px[2304, 1440][:3], (192, 57, 43))     # красный овал
+                self.assertEqual(px[1996, 2188][:3], (192, 57, 43))     # красная ячейка таблицы
                 # белый заголовок реально отрисован поверх тёмного фона
                 white = 0
                 total = 0
-                for y in range(201, 489, 6):
-                    for x in range(201, 2505, 6):
+                for y in range(268, 652, 8):
+                    for x in range(268, 3340, 8):
                         total += 1
                         if px[x, y][0] > 200 and px[x, y][1] > 200 and px[x, y][2] > 200:
                             white += 1
@@ -633,21 +633,21 @@ class PptxRenderTests(TempDirTestCase):
         rendered = render_pptx_slides(path, self.dir / "out")
         self.assertIsNotNone(rendered)
         with PILImage.open(rendered[0]) as img:
-            self.assertEqual(img.size, (3840, 2160))
+            self.assertEqual(img.size, (5120, 2880))
             px = img.load()
             # тема: синее (b>r), темнее исходного accent1 (79,129,189)
-            themed_px = px[int(3840 * 0.12), int(2160 * 0.17)][:3]
+            themed_px = px[int(5120 * 0.12), int(2880 * 0.17)][:3]
             self.assertGreater(themed_px[2], themed_px[0])
             self.assertLess(sum(themed_px), 79 + 129 + 189)
             # градиент: слева красный, справа синий (accent1)
-            grad_left = px[int(3840 * 0.06), int(2160 * 0.44)][:3]
-            grad_right = px[int(3840 * 0.48), int(2160 * 0.44)][:3]
+            grad_left = px[int(5120 * 0.06), int(2880 * 0.44)][:3]
+            grad_right = px[int(5120 * 0.48), int(2880 * 0.44)][:3]
             self.assertGreater(grad_left[0], 200)
             self.assertLess(grad_left[1], 80)
             self.assertGreater(grad_right[2], grad_right[0])
             # freeform-треугольник: внутри — зелёный, снаружи — фон слайда
-            self.assertEqual(px[int(3840 * 0.76), int(2160 * 0.20)][:3], (39, 174, 96))
-            self.assertEqual(px[int(3840 * 0.66), int(2160 * 0.26)][:3], (22, 43, 82))
+            self.assertEqual(px[int(5120 * 0.76), int(2880 * 0.20)][:3], (39, 174, 96))
+            self.assertEqual(px[int(5120 * 0.66), int(2880 * 0.26)][:3], (22, 43, 82))
 
     def test_pptx_master_styles_chart_table_shadow(self) -> None:
         """Стили мастера (размер/маркеры), диаграммы, стиль таблицы, тень."""
@@ -712,11 +712,11 @@ class PptxRenderTests(TempDirTestCase):
         self.assertIsNotNone(rendered)
         self.assertEqual(len(rendered), 3)
 
-        def ix(v):  # дюймы -> пикселы 3840x2160
-            return int(v / 13.333 * 3840)
+        def ix(v):  # дюймы -> пикселы 5120x2880
+            return int(v / 13.333 * 5120)
 
         def iy(v):
-            return int(v / 7.5 * 2160)
+            return int(v / 7.5 * 2880)
 
         def near(px, target, tol=35):
             return all(abs(int(a) - int(b)) <= tol for a, b in zip(px[:3], target))
@@ -741,8 +741,8 @@ class PptxRenderTests(TempDirTestCase):
             span_y = max_y - min_y
             self.assertGreater(
                 span_y, 80,
-                f"title ink bbox x={min_x / 288:.2f}..{max_x / 288:.2f}in "
-                f"y={min_y / 288:.2f}..{max_y / 288:.2f}in span_y={span_y}px")
+                f"title ink bbox x={min_x / 384:.2f}..{max_x / 384:.2f}in "
+                f"y={min_y / 384:.2f}..{max_y / 384:.2f}in span_y={span_y}px")
             # Маркеры списка из bodyStyle: тёмные точки левее текста абзацев.
             bullet_ink = 0
             for y in range(iy(2.2), iy(4.6), 2):
@@ -780,6 +780,41 @@ class PptxRenderTests(TempDirTestCase):
             shadow = px[ix(2.0), iy(4.72)][:3]  # под фигурой: серая тень на белом
             self.assertTrue(80 <= shadow[0] <= 215, shadow)
             self.assertLess(max(shadow) - min(shadow), 12)
+
+    def test_bundled_font_resolution_chain(self) -> None:
+        """Цепочка шрифтов: системный -> встроенный аналог -> имя как есть."""
+        _ensure_app()
+        from PySide6.QtGui import QFontDatabase
+
+        from tableviewer.pptx_render import (
+            _font_available,
+            _register_bundled_fonts,
+            _resolve_font_name,
+        )
+
+        _register_bundled_fonts()
+        # Встроенная база регистрируется в любом окружении (файлы в репозитории).
+        self.assertTrue(QFontDatabase.hasFamily("Carlito"))
+        self.assertTrue(QFontDatabase.hasFamily("Caladea"))
+        for requested, bundled in (
+            ("Calibri", "Carlito"),
+            ("Cambria", "Caladea"),
+            ("Times New Roman", "Tinos"),
+            ("Courier New", "Cousine"),
+            ("Georgia", "Gelasio"),
+            ("Comic Sans MS", "Comic Neue"),
+            ("Verdana", "DejaVu Sans"),
+            ("Consolas", "DejaVu Sans Mono"),
+        ):
+            resolved = _resolve_font_name(requested, None)
+            self.assertIn(resolved, (requested, bundled), (requested, resolved))
+            if not _font_available(requested):
+                self.assertEqual(resolved, bundled, requested)
+        # Тематические +mj/+mn проходят через ту же цепочку.
+        resolved = _resolve_font_name("+mj-lt", {"major": "Calibri", "minor": "Calibri"})
+        self.assertIn(resolved, ("Calibri", "Carlito"))
+        # Неизвестный шрифт возвращается как есть — Qt подберёт ближайший.
+        self.assertEqual(_resolve_font_name("NoSuchFontXYZ", None), "NoSuchFontXYZ")
 
 
 class GuiSmokeTests(TempDirTestCase):
