@@ -425,8 +425,12 @@ def _draw_shape(painter, shape, scale) -> None:
         _draw_text_frame(painter, shape.text_frame, rect, scale, default)
 
 
-def render_pptx_slides(path: Path, output_dir: Path, target_width: int = 2560) -> list[Path] | None:
-    """Рендерит слайды PPTX в PNG в output_dir. None при неудаче/нет библиотек."""
+def render_pptx_slides(path: Path, output_dir: Path, target_width: int = 3840) -> list[Path] | None:
+    """Рендерит слайды PPTX в PNG в output_dir. None при неудаче/нет библиотек.
+
+    target_width по умолчанию 3840: школьные доски часто 4K, и рендер
+    мельче ширины экрана при показе растягивается с мылом.
+    """
     try:
         from pptx import Presentation
         from PySide6.QtGui import QColor, QImage, QPainter

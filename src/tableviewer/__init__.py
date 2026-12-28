@@ -7,6 +7,6 @@
 
 __all__ = ["__version__", "APP_NAME", "APP_TITLE"]
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 APP_NAME = "TableViewer"
 APP_TITLE = "TableViewer"

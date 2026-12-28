@@ -143,6 +143,18 @@ class PageView(QWidget):
         size = self.scroll.viewport().size()
         return max(1, size.width()), max(1, size.height())
 
+    def _device_pixel_ratio(self) -> float:
+        """Физических пикселей на логический: 1.5 при масштабе Windows 150%.
+
+        Без учёта DPR на 4K-досках страница рендерится в логических
+        пикселях и растягивается системой — заметно мылит картинку.
+        """
+        try:
+            dpr = float(self.scroll.viewport().devicePixelRatio())
+        except Exception:  # noqa: BLE001
+            return 1.0
+        return dpr if dpr > 0 else 1.0
+
     def _render_target(self) -> tuple[int, int]:
         vw, vh = self._viewport_size()
         doc = self._document
@@ -150,11 +162,15 @@ class PageView(QWidget):
         nat_w = float(page.natural_width) if page else vw
         nat_h = float(page.natural_height) if page else vh
         if self._zoom_mode == "fit_page":
-            return max(1, vw - 24), max(1, vh - 24)
-        if self._zoom_mode == "fit_width":
-            return max(1, vw - 24), max(1, int((vw - 24) * (nat_h / max(1.0, nat_w)) * 4))
-        factor = self._zoom / 100.0
-        return max(1, int(nat_w * factor)), max(1, int(nat_h * factor))
+            logical_w, logical_h = max(1, vw - 24), max(1, vh - 24)
+        elif self._zoom_mode == "fit_width":
+            logical_w = max(1, vw - 24)
+            logical_h = max(1, int((vw - 24) * (nat_h / max(1.0, nat_w)) * 4))
+        else:
+            factor = self._zoom / 100.0
+            logical_w, logical_h = max(1, int(nat_w * factor)), max(1, int(nat_h * factor))
+        dpr = self._device_pixel_ratio()
+        return max(1, int(round(logical_w * dpr))), max(1, int(round(logical_h * dpr)))
 
     def _relayout(self, reset_scroll: bool = False) -> None:
         doc = self._document
@@ -196,19 +212,27 @@ class PageView(QWidget):
             disp_h = max(1, int(image.height() * disp_w / max(1, image.width())))
         else:
             factor = self._zoom / 100.0
-            nat_w = page.natural_width if page.kind == "pdf" else float(image.width())
-            nat_h = page.natural_height if page.kind == "pdf" else float(image.height())
+            # Рендер целится в физические пиксели (DPR): размеры изображения
+            # переводим обратно в логические, чтобы дисплейный размер не вырос.
+            dpr_now = self._device_pixel_ratio()
+            nat_w = page.natural_width if page.kind == "pdf" else float(image.width()) / dpr_now
+            nat_h = page.natural_height if page.kind == "pdf" else float(image.height()) / dpr_now
             # Для PDF natural — точки при 96 dpi; для растровых изображений 100% = исходные пиксели.
             if page.kind == "pdf":
                 disp_w = max(1, int(nat_w * factor))
                 disp_h = max(1, int(nat_h * factor))
             else:
-                disp_w = max(1, int(image.width() * factor))
-                disp_h = max(1, int(image.height() * factor))
+                disp_w = max(1, int(nat_w * factor))
+                disp_h = max(1, int(nat_h * factor))
+        dpr = self._device_pixel_ratio()
         pixmap = QPixmap.fromImage(image).scaled(
-            disp_w, disp_h, Qt.AspectRatioMode.IgnoreAspectRatio,
+            max(1, int(round(disp_w * dpr))), max(1, int(round(disp_h * dpr))),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
+        # Пиксмап в физических пикселях при логическом размере виджета:
+        # на HiDPI/4K Qt покажет его без растяжения-мыла.
+        pixmap.setDevicePixelRatio(dpr)
         self.image_label.setText("")
         self.image_label.setPixmap(pixmap)
         self.image_label.setFixedSize(disp_w, disp_h)
@@ -378,18 +402,35 @@ class ThumbnailSidebar(QWidget):
         page = doc.pages[index]
         if page.kind in ("text", "html"):
             return self._text_thumbnail(doc, index)
-        image = doc.render_page(index, self.THUMB_W * 2, self.THUMB_H * 2)
+        # DPR панели: на 4K-масштабе миниатюра иначе растянется из 176px.
+        try:
+            dpr = float(self.list.devicePixelRatio())
+        except Exception:  # noqa: BLE001
+            dpr = 1.0
+        if dpr <= 0:
+            dpr = 1.0
+        image = doc.render_page(index, int(self.THUMB_W * 2 * dpr), int(self.THUMB_H * 2 * dpr))
         if image is None or image.isNull():
             return QPixmap()
-        pixmap = QPixmap.fromImage(image)
-        return pixmap.scaled(self.THUMB_W, self.THUMB_H,
-                             Qt.AspectRatioMode.KeepAspectRatio,
-                             Qt.TransformationMode.SmoothTransformation)
+        pixmap = QPixmap.fromImage(image).scaled(
+            max(1, int(round(self.THUMB_W * dpr))), max(1, int(round(self.THUMB_H * dpr))),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation)
+        pixmap.setDevicePixelRatio(dpr)
+        return pixmap
 
     def _text_thumbnail(self, doc: Document, index: int) -> QPixmap:
-        pixmap = QPixmap(self.THUMB_W, self.THUMB_H)
+        try:
+            dpr = float(self.list.devicePixelRatio())
+        except Exception:  # noqa: BLE001
+            dpr = 1.0
+        if dpr <= 0:
+            dpr = 1.0
+        pixmap = QPixmap(max(1, int(round(self.THUMB_W * dpr))), max(1, int(round(self.THUMB_H * dpr))))
+        pixmap.setDevicePixelRatio(dpr)
         pixmap.fill(QColor("#ffffff"))
         painter = QPainter(pixmap)
+        painter.scale(dpr, dpr)
         painter.setPen(QColor("#222222"))
         font = QFont("Segoe UI", 8)
         painter.setFont(font)
