@@ -71,7 +71,10 @@ class PageView(QWidget):
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(False)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.scroll.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # NoFocus: иначе QScrollArea забирает фокус (особенно в fullscreen,
+        # когда тулбар скрыт) и перехватывает стрелки/PageUp/PageDown под
+        # прокрутку — перелистывание клавишами перестаёт работать.
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.stack = QStackedWidget(self.scroll)
         self.image_label = QLabel(self.stack)
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)

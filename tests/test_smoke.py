@@ -460,6 +460,68 @@ class PptxRenderTests(TempDirTestCase):
 
 
 class GuiSmokeTests(TempDirTestCase):
+    def test_fullscreen_arrow_keys_flip_pages(self):
+        """Регрессия: в fullscreen стрелки не перелистывали страницы
+        (шорткаты висели на менюбаре, фокус уходил в QScrollArea)."""
+        _ensure_app()
+        import io
+        import time
+        import zipfile
+
+        from PIL import Image as PILImage
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        from tableviewer.main_window import MainWindow
+
+        def png_bytes(rgb) -> bytes:
+            buf = io.BytesIO()
+            PILImage.new("RGB", (200, 150), rgb).save(buf, format="PNG")
+            return buf.getvalue()
+
+        cbz = io.BytesIO()
+        with zipfile.ZipFile(cbz, "w") as zf:
+            zf.writestr("1.png", png_bytes((22, 43, 82)))
+            zf.writestr("2.png", png_bytes((192, 57, 43)))
+        path = self.write("two.cbz", cbz.getvalue())
+        store = SettingsStore(self.dir / "settings.json")
+        store.load()
+        window = MainWindow(self.cache, store, initial_paths=[str(path)])
+        window.show()
+        try:
+            tab = None
+            for _ in range(100):
+                _APP.processEvents()
+                tab = window.current_tab()
+                if tab is not None and tab.loading_path is None and tab.document is not None \
+                        and tab.document.page_count == 2:
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(tab)
+            self.assertEqual(tab.document.page_count, 2)
+            tab.goto_page(0)
+
+            def key(k) -> None:
+                QTest.keyClick(window, k)
+                time.sleep(0.05)
+                _APP.processEvents()
+
+            key(Qt.Key.Key_Right)
+            self.assertEqual(tab.current_page, 1)
+            window._on_fullscreen_toggled(True)
+            _APP.processEvents()
+            self.assertTrue(window._fullscreen)
+            key(Qt.Key.Key_Left)
+            self.assertEqual(tab.current_page, 0)
+            key(Qt.Key.Key_Right)
+            self.assertEqual(tab.current_page, 1)
+            key(Qt.Key.Key_F11)
+            self.assertFalse(window._fullscreen)
+        finally:
+            if window._fullscreen:
+                window._on_fullscreen_toggled(False)
+            window.close()
+
     def test_image_page_render_target_uses_device_pixel_ratio(self):
         """HiDPI/4K: рендер целится в физические пиксели, пиксмап страницы
         несёт devicePixelRatio — иначе на досках всё мылится."""
