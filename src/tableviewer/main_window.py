@@ -323,11 +323,13 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self._act_search_tb)
 
         toolbar.addSeparator()
-        self._prev_button = QPushButton("◀", self)
+        # Подписанные кнопки вместо голых ◀/▶-квадратиков: на доске
+        # издали нечитаемы, а с текстом понятно без подсказки.
+        self._prev_button = QPushButton("◀ Предыдущая", self)
         self._prev_button.setToolTip("Предыдущая страница (←)")
         self._prev_button.clicked.connect(self._go_previous)
         toolbar.addWidget(self._prev_button)
-        self._next_button = QPushButton("▶", self)
+        self._next_button = QPushButton("Следующая ▶", self)
         self._next_button.setToolTip("Следующая страница (→)")
         self._next_button.clicked.connect(self._go_next)
         toolbar.addWidget(self._next_button)
