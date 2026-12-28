@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_8(self):
-        self.assertEqual(tableviewer.__version__, "1.0.8")
+    def test_version_is_1_0_9(self):
+        self.assertEqual(tableviewer.__version__, "1.0.9")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.8"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.9"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -438,7 +438,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.8"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.9"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
@@ -780,6 +780,66 @@ class PptxRenderTests(TempDirTestCase):
             shadow = px[ix(2.0), iy(4.72)][:3]  # под фигурой: серая тень на белом
             self.assertTrue(80 <= shadow[0] <= 215, shadow)
             self.assertLess(max(shadow) - min(shadow), 12)
+
+    def test_pptx_table_merged_cells(self) -> None:
+        """Объединённые ячейки таблицы: без внутренних границ, текст целиком."""
+        _ensure_app()
+        from PIL import Image as PILImage
+        from pptx import Presentation
+        from pptx.util import Inches, Pt
+
+        prs = Presentation()
+        prs.slide_width = Inches(13.333)
+        prs.slide_height = Inches(7.5)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        tbl = slide.shapes.add_table(3, 3, Inches(0.7), Inches(0.7), Inches(9), Inches(3)).table
+        tbl.cell(0, 0).merge(tbl.cell(0, 2))
+        tbl.cell(0, 0).text = "Объединённая шапка таблицы"
+        tbl.cell(1, 0).merge(tbl.cell(2, 0))
+        tbl.cell(1, 0).text = "Вертикальное объединение ячеек"
+        tbl.cell(1, 1).text = "Ячейка A"
+        tbl.cell(2, 2).text = "Ячейка D"
+        for cell in (tbl.cell(0, 0), tbl.cell(1, 0)):
+            for para in cell.text_frame.paragraphs:
+                for run in para.runs:
+                    run.font.size = Pt(24)
+        path = self.dir / "merged.pptx"
+        prs.save(str(path))
+
+        from tableviewer.pptx_render import render_pptx_slides
+
+        rendered = render_pptx_slides(path, self.dir / "merged_out")
+        self.assertIsNotNone(rendered)
+        with PILImage.open(rendered[0]) as img:
+            width, height = img.size
+            px = img.load()
+
+            def ix(v):
+                return int(v / 13.333 * width)
+
+            def iy(v):
+                return int(v / 7.5 * height)
+
+            def is_gray_border(p):
+                return (abs(int(p[0]) - 160) < 25 and abs(int(p[0]) - int(p[1])) < 12
+                        and abs(int(p[1]) - int(p[2])) < 12)
+
+            # Внутри объединённой шапки вертикальной границы между колонками нет...
+            inner_v = sum(1 for yy in range(iy(0.8), iy(1.6), 7) if is_gray_border(px[ix(3.7), yy]))
+            self.assertEqual(inner_v, 0)
+            # ...внутри вертикального объединения горизонтальной границы нет...
+            inner_h = sum(1 for xx in range(ix(3.0), ix(3.65), 7) if is_gray_border(px[xx, iy(2.7)]))
+            self.assertEqual(inner_h, 0)
+            # ...а настоящая граница между колонками в обычной строке есть.
+            real_v = sum(1 for yy in range(iy(1.8), iy(2.6), 7) if is_gray_border(px[ix(6.7), yy]))
+            self.assertGreater(real_v, 0)
+            # Текст вертикальной ячейки не обрезан: есть чернила в нижней половине.
+            ink_low = 0
+            for yy in range(iy(2.75), iy(3.6), 3):
+                for xx in range(ix(0.85), ix(3.5), 3):
+                    if sum(px[xx, yy][:3]) < 300:
+                        ink_low += 1
+            self.assertGreater(ink_low, 100)
 
     def test_bundled_font_resolution_chain(self) -> None:
         """Цепочка шрифтов: системный -> встроенный аналог -> имя как есть."""

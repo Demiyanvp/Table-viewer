@@ -1270,6 +1270,12 @@ def _theme_table_styles(path: Path) -> dict[str, dict]:
                     b_val = child.get("b")
                     if b_val is not None:
                         region["font_b"] = b_val in ("1", "true", "on")
+                    sz_val = child.get("sz")
+                    if sz_val:
+                        try:
+                            region["font_sz"] = int(sz_val) / 100.0
+                        except (TypeError, ValueError):
+                            pass
                     for sub in child:
                         if _local(sub.tag) == "solidFill":
                             color_elem = _color_child(sub)
@@ -1400,11 +1406,55 @@ def _draw_table(painter, shape, rect, scale, theme=None, table_styles=None) -> N
 
     border = QPen(QColor(160, 160, 160))
     border.setWidthF(max(0.5, scale * 0.5))
-    y = rect.y()
+
+    # Объединённые ячейки (a:tc gridSpan/hMerge/vMerge): спаннутые части не
+    # рисуем вовсе, а ячейку-источник растягиваем на всю область — иначе текст
+    # сжимался в одну под-ячейку и внутри области оставались лишние границы.
+    def cell_span(r: int, c: int):
+        """(colspan, rowspan, is_spanned) для ячейки (r, c) или (1, 1, False)."""
+        try:
+            tc = table.cell(r, c)._tc
+            grid_span = int(tc.get("gridSpan") or 1)
+            h_merge = tc.get("hMerge") in ("1", "true")
+            v_merge_raw = tc.get("vMerge")
+        except Exception:  # noqa: BLE001
+            return 1, 1, False
+        if h_merge or v_merge_raw in ("1", "true"):
+            return max(1, grid_span), 1, True
+        # Источник вертикального объединения: vMerge="restart" ставят не все
+        # генераторы (python-pptx опускает атрибут), поэтому просто считаем
+        # подряд идущие под ячейкой vMerge-продолжения.
+        rowspan = 1
+        rr = r + 1
+        while rr < n_rows:
+            try:
+                below = table.cell(rr, c)._tc.get("vMerge")
+            except Exception:  # noqa: BLE001
+                break
+            if below in ("1", "true"):
+                rowspan += 1
+                rr += 1
+            else:
+                break
+        return max(1, grid_span), rowspan, False
+
+    col_x = [rect.x()]
+    for col_w in col_ws:
+        col_x.append(col_x[-1] + col_w)
+    row_y = [rect.y()]
+    for row_h in row_hs:
+        row_y.append(row_y[-1] + row_h)
+
     for r, row in enumerate(table.rows):
-        x = rect.x()
         for c, cell in enumerate(row.cells):
-            cell_rect = rect.__class__(x, y, col_ws[c], row_hs[r])
+            colspan, rowspan, is_spanned = cell_span(r, c)
+            if is_spanned:
+                continue
+            cell_rect = rect.__class__(
+                col_x[c], row_y[r],
+                col_x[min(c + colspan, n_cols)] - col_x[c],
+                row_y[min(r + rowspan, n_rows)] - row_y[r],
+            )
             tc_pr = None
             try:
                 tc_pr = cell._tc.get_or_add_tcPr()
@@ -1439,14 +1489,16 @@ def _draw_table(painter, shape, rect, scale, theme=None, table_styles=None) -> N
                     cell_anchor = getattr(va, "name", "MIDDLE") or "MIDDLE"
             except Exception:  # noqa: BLE001
                 cell_anchor = "MIDDLE"
+            cell_levels = None
+            if region and region.get("font_sz"):
+                cell_levels = [{"sz_pt": region["font_sz"]}]
             try:
                 _draw_text_frame(painter, cell.text_frame, cell_rect, scale, default, theme,
+                                 style_levels=cell_levels,
                                  bold_default=region.get("font_b") if region else None,
                                  anchor_override=cell_anchor)
             except Exception:  # noqa: BLE001
                 pass
-            x += col_ws[c]
-        y += row_hs[r]
 
 
 def _draw_picture(painter, shape, rect) -> None:
