@@ -1,14 +1,14 @@
 ; TableViewer — Inno Setup script.
 ;
 ; Сборка (из корня репозитория, нужен dist\TableViewer.exe):
-;   iscc /DAppVersion=1.0.8 packaging\TableViewer.iss
+;   iscc /DAppVersion=1.0.9 packaging\TableViewer.iss
 ; Результат: dist\installer\TableViewer-Setup-<версия>.exe
 ;
 ; Установка per-user (без прав администратора) в %LOCALAPPDATA%\Programs\TableViewer.
 ; Ассоциации файлов регистрируются в HKCU (текущий пользователь).
 
 #ifndef AppVersion
-  #define AppVersion "1.0.8"
+  #define AppVersion "1.0.9"
 #endif
 
 [Setup]
