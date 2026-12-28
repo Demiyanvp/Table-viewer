@@ -172,7 +172,55 @@ def _shape_texts(shape, lines: list[str]) -> None:
             lines.append(text)
         return
     if getattr(shape, "has_chart", False):
-        lines.append("[диаграмма]")
+        lines.extend(_chart_text_lines(shape))
+
+
+def _fmt_chart_value(value) -> str:
+    try:
+        fv = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if fv == int(fv) and abs(fv) < 1e15:
+        return str(int(fv))
+    return f"{fv:.2f}".rstrip("0").rstrip(".")
+
+
+def _chart_text_lines(shape) -> list[str]:
+    """Текст диаграммы для поиска: название, категории, ряды со значениями."""
+    try:
+        chart = shape.chart
+    except Exception:  # noqa: BLE001
+        return ["[диаграмма]"]
+    lines: list[str] = []
+    try:
+        if chart.has_title:
+            title = (chart.chart_title.text_frame.text or "").strip()
+            if title:
+                lines.append(title)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for plot in chart.plots:
+            try:
+                cats = [str(c) for c in plot.categories]
+            except Exception:  # noqa: BLE001
+                cats = []
+            if cats:
+                lines.append("Категории: " + ", ".join(cats))
+            for ser in plot.series:
+                try:
+                    name = str(ser.name or "")
+                except Exception:  # noqa: BLE001
+                    name = ""
+                try:
+                    values = ", ".join(_fmt_chart_value(v) for v in (ser.values or ()))
+                except Exception:  # noqa: BLE001
+                    values = ""
+                if name or values:
+                    lines.append(f"{name}: {values}" if values else name)
+    except Exception:  # noqa: BLE001
+        pass
+    return lines or ["[диаграмма]"]
 
 
 def _pptx_python_pptx_pages(path: Path) -> list[tuple[str, str]]:

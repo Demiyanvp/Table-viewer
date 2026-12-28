@@ -10,9 +10,14 @@
 
 ![TableViewer: PDF с боковой панелью миниатюр](assets/screenshot.png)
 
-Версия 1.0.6 · Файловая версия .exe: **1.0.6.0** · Windows 10/11 x64
+Версия 1.0.7 · Файловая версия .exe: **1.0.7.0** · Windows 10/11 x64
 
-Что нового в 1.0.6: без установленного LibreOffice презентации и документы
+Что нового в 1.0.7: встроенный рендер PPTX стал ближе к LibreOffice —
+текст теперь наследует стили мастера и макетов (реальный размер заголовков
+и пунктов, цвета и шрифты темы, маркеры списков), рисуются диаграммы
+(столбцы, бары, линии, области, круг/кольцо, точки) с осями и легендой,
+стили таблиц из темы (тёмная шапка, полосы) и тени фигур. Всё это — по-прежнему
+из одного .exe, ничего дополнительно ставить не нужно. В 1.0.6: без установленного LibreOffice презентации и документы
 открываются в хорошем качестве сразу из одного .exe — ничего дополнительно
 скачивать и ставить не нужно. Встроенный рендер PPTX теперь учитывает цвета
 темы (accent1…, с модификаторами tint/shade/lumMod), градиентные и
@@ -42,7 +47,7 @@ Selected-вариант иконки миниатюры); встроенный �
 | Форматы | Как отображается |
 |---|---|
 | `.pdf` | Нативный быстрый рендер PyMuPDF с LRU-кэшем и предзагрузкой соседних страниц; текстовый слой для поиска |
-| `.pptx`, `.ppt`, `.odp`, `.docx`, `.doc`, `.odt`, `.xlsx`, `.xls`, `.ods` | Сначала локальный LibreOffice headless конвертирует **копию** файла в PDF в кэше `%TEMP%\SumatraCombain` (точный вид слайдов/листов), оригинал не затрагивается. Если LibreOffice нет — встроенный разбор: PPTX рендерится собственными силами (фон из слайда/макета/мастера, цвета темы с модификаторами, градиенты и картинки-заливки, фигуры включая произвольную геометрию, текст с маркерами и авто-масштабом, таблицы и картинки — приближение без точных шрифтов/диаграмм LibreOffice), DOCX/ODT/XLSX — разбор с оформлением (заголовки, стили текста, заливки, таблицы, встроенные картинки) в HTML-виджете Qt, ODP — текст слайдов, устаревшие DOC/PPT/XLS — извлечение читаемых строк |
+| `.pptx`, `.ppt`, `.odp`, `.docx`, `.doc`, `.odt`, `.xlsx`, `.xls`, `.ods` | Сначала локальный LibreOffice headless конвертирует **копию** файла в PDF в кэше `%TEMP%\SumatraCombain` (точный вид слайдов/листов), оригинал не затрагивается. Если LibreOffice нет — встроенный разбор: PPTX рендерится собственными силами (фон из слайда/макета/мастера, цвета темы с модификаторами, градиенты и картинки-заливки, фигуры включая произвольную геометрию и тени, текст с наследованием стилей мастера/макета, маркерами и авто-масштабом, таблицы со стилями темы, диаграммы и картинки — приближение без точных шрифтов и сложных эффектов LibreOffice), DOCX/ODT/XLSX — разбор с оформлением (заголовки, стили текста, заливки, таблицы, встроенные картинки) в HTML-виджете Qt, ODP — текст слайдов, устаревшие DOC/PPT/XLS — извлечение читаемых строк |
 | `.txt`, `.csv`, `.tsv` | Текст постранично; кодировки UTF-8/UTF-16/CP1251; CSV с автоопределением разделителя (`,`/`;`/Tab/`\|`) |
 | `.md` | Лёгкий Markdown-рендер (заголовки, списки, код, жирный/курсив) в обычном текстовом виджете Qt, без браузера |
 | `.rtf` | Собственный RTF-парсер в текст |
@@ -53,7 +58,7 @@ Selected-вариант иконки миниатюры); встроенный �
 
 ## Быстрый старт
 
-1. Скачайте из релиза v1.0.6 установщик `TableViewer-Setup-1.0.6.exe`
+1. Скачайте из релиза v1.0.7 установщик `TableViewer-Setup-1.0.7.exe`
    (ставит программу в `%LOCALAPPDATA%\Programs\TableViewer` без прав администратора,
    опционально создаёт ярлык и сопоставляет форматы файлов с TableViewer) —
    или портативный `TableViewer.exe` (или `.zip` + `SHA256SUMS.txt`), установка не требуется.
@@ -164,7 +169,7 @@ pyinstaller --onefile --windowed --clean --noconfirm ^
 ```
 
 - `version_info.txt` задаёт метаданные .exe: FileVersion/ProductVersion =
-  `1.0.6.0`, CompanyName/ProductName = `TableViewer` (синхронны с
+  `1.0.7.0`, CompanyName/ProductName = `TableViewer` (синхронны с
   `src/tableviewer/__init__.py` — workflow проверяет совпадение с тегом).
 - `--paths src` и запуск через корневой `main.py` решают вопрос путей
   пакетов и в dev-режиме, и внутри onefile (ресурсная папка PyInstaller);
@@ -177,8 +182,8 @@ pyinstaller --onefile --windowed --clean --noconfirm ^
 
 ```bat
 choco install innosetup -y
-iscc /DAppVersion=1.0.6 packaging\TableViewer.iss
-:: результат: dist\installer\TableViewer-Setup-1.0.6.exe
+iscc /DAppVersion=1.0.7 packaging\TableViewer.iss
+:: результат: dist\installer\TableViewer-Setup-1.0.7.exe
 ```
 
 Скрипт — [`packaging/TableViewer.iss`](packaging/TableViewer.iss): per-user
@@ -207,7 +212,7 @@ DOCX/ODT/PPTX/XLSX, сквозное открытие PPTX, настройки, 
 .
 ├── main.py                     # точка входа (dev-запуск и PyInstaller)
 ├── build_exe.py                # сборка onefile .exe (PyInstaller)
-├── version_info.txt            # метаданные .exe (версия 1.0.6.0)
+├── version_info.txt            # метаданные .exe (версия 1.0.7.0)
 ├── requirements.txt            # PySide6, PyMuPDF, python-pptx/docx, openpyxl, Pillow
 ├── requirements-build.txt      # + PyInstaller, ruff, PyYAML
 ├── pyproject.toml              # метаданные пакета, конфиг ruff
@@ -215,7 +220,7 @@ DOCX/ODT/PPTX/XLSX, сквозное открытие PPTX, настройки, 
 ├── scripts/make_icon.py        # генерация иконки из векторной идеи
 ├── packaging/TableViewer.iss   # Inno Setup: установщик TableViewer-Setup-<версия>.exe
 ├── src/tableviewer/
-│   ├── __init__.py             # __version__ = "1.0.6" (без импорта Qt)
+│   ├── __init__.py             # __version__ = "1.0.7" (без импорта Qt)
 │   ├── __main__.py             # --help/--version/--self-check до GUI
 │   ├── app.py                  # QApplication, тема, запуск
 │   ├── main_window.py          # вкладки, меню, поиск, масштаб, recent, drag-and-drop
@@ -232,17 +237,17 @@ DOCX/ODT/PPTX/XLSX, сквозное открытие PPTX, настройки, 
 └── .github/workflows/release.yml
 ```
 
-## Релиз v1.0.6 через GitHub Actions
+## Релиз v1.0.7 через GitHub Actions
 
 Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml)
 запускается по тегу `v*` или вручную (`workflow_dispatch`) на `windows-latest`:
 
 1. Устанавливает зависимости, проверяет, что тег совпадает с версией пакета,
    гоняет `compileall`, `ruff` и smoke-тесты.
-2. Собирает `TableViewer.exe` (`--onefile --windowed`, иконка, version-info 1.0.6.0)
+2. Собирает `TableViewer.exe` (`--onefile --windowed`, иконка, version-info 1.0.7.0)
    и установщик `TableViewer-Setup-<версия>.exe` (Inno Setup, `packaging/TableViewer.iss`).
 3. Проверяет артефакты: существуют, не пустые (>1 МБ), FileVersion =
-   `<версия>.0` (для v1.0.6 — `1.0.6.0`), запускает `--version`, `--help`,
+   `<версия>.0` (для v1.0.7 — `1.0.7.0`), запускает `--version`, `--help`,
    `--self-check` замороженного .exe и требует код выхода 0.
 4. Складывает в `dist` архив `TableViewer-<тег>-windows-x64.zip` (.exe + README)
    и `SHA256SUMS.txt` (включая установщик), загружает их как workflow-артефакт и публикует
@@ -266,17 +271,17 @@ cd Table-viewer
 git checkout main && git pull
 
 # 2) Тег и push — это запустит workflow сборки и публикации релиза
-git tag -a v1.0.6 -m "TableViewer v1.0.6"
-git push origin v1.0.6
+git tag -a v1.0.7 -m "TableViewer v1.0.7"
+git push origin v1.0.7
 
 # 3) Наблюдаем за workflow и проверяем релиз
 gh run list --workflow release.yml --limit 3
 gh run watch
-gh release view v1.0.6 --json tagName,name,assets
+gh release view v1.0.7 --json tagName,name,assets
 ```
 
 Альтернатива без локального тега: GitHub → **Actions → Release → Run workflow**,
-выбрать ветку с кодом, в поле `tag` оставить `v1.0.6` — workflow создаст тег
+выбрать ветку с кодом, в поле `tag` оставить `v1.0.7` — workflow создаст тег
 и релиз сам.
 
 ### Права, которые стоит проверить в репозитории
@@ -294,15 +299,16 @@ gh release view v1.0.6 --json tagName,name,assets
 
 - **LibreOffice необязателен, но желателен** для PPTX/DOCX/XLSX/ODT/ODP:
   без него включается встроенный разбор (PPTX — собственный рендер слайдов:
-  фон и фигуры с цветами темы, градиентами, картинками-заливками и
-  унаследованными элементами мастеров, текст, таблицы, картинки; DOCX/ODT/XLSX —
+  фон и фигуры с цветами темы, градиентами, картинками-заливками, тенями и
+  унаследованными элементами мастеров, текст со стилями мастера, таблицы со
+  стилями темы, диаграммы и картинки; DOCX/ODT/XLSX —
   с оформлением: заголовки, стили, заливки ячеек, форматы чисел и дат,
   встроенные изображения; ODP — текст слайдов; для старых .doc/.ppt/.xls
   извлекаются только читаемые строки). Внешний вид при этом приближённый:
-  точные шрифты, диаграммы и эффекты остаются за LibreOffice.
+  точные шрифты, SmartArt и сложные эффекты остаются за LibreOffice.
   Установка LibreOffice не входит в .exe — это внешняя зависимость (~300 МБ).
 - Поиск (`Ctrl+F`) работает там, где есть текстовый слой. Сканированные PDF
-  и изображения не распознаются (OCR в v1.0.6 нет): поиск по ним не найдёт текст.
+  и изображения не распознаются (OCR в v1.0.7 нет): поиск по ним не найдёт текст.
 - `.ppt` (бинарный PowerPoint 97-2003) и `.doc` без LibreOffice показывают
   только извлечённые строки текста. Рекомендуется конвертировать такие файлы
   в .pptx/.docx или установить LibreOffice.
@@ -334,7 +340,7 @@ gh release view v1.0.6 --json tagName,name,assets
       в TableViewer (дата изменения исходника при просмотре не меняется).
 - [ ] Печати нет: в меню «Файл» нет пункта печати, на тулбаре нет кнопки печати,
       `Ctrl+P` ничего не делает, контекстное меню страницы не содержит печати.
-- [ ] CLI: `TableViewer.exe --version` печатает `TableViewer 1.0.6`, `--help` работает.
+- [ ] CLI: `TableViewer.exe --version` печатает `TableViewer 1.0.7`, `--help` работает.
 
 ## Лицензия
 

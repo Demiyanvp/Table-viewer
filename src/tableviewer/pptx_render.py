@@ -2,10 +2,12 @@
 
 Рисует слайд средствами QPainter по геометрии фигур python-pptx: фон слайда
 (с наследованием от макета и мастера), фигуры с заливками (однотонные —
-включая цвета темы с модификаторами — градиенты и картинки), обводки, текст
-с размером/цветом/жирностью/выравниванием/маркерами и авто-масштабом,
-таблицы, картинки (с crop) и группы фигур с их трансформацией. Это
-приближение внешнего вида — точные шрифты, диаграммы и эффекты остаются
+включая цвета темы с модификаторами — градиенты и картинки), обводки и тени,
+текст с наследованием стилей мастера/макета (txStyles: размер, цвет темы,
+шрифт темы, выравнивание, маркеры, авто-масштаб), таблицы включая стили
+таблиц темы, диаграммы (столбцы/бары/линии/области/круг/кольцо/точки),
+картинки (с crop) и группы фигур с их трансформацией. Это приближение
+внешнего вида — точные шрифты, SmartArt и сложные эффекты остаются
 за LibreOffice, — но слайд выглядит как слайд, а не как голый текст.
 Текстовый слой для поиска берётся отдельно из fallback.pptx_pages.
 """
@@ -84,6 +86,77 @@ def _scheme_hex(name: str, theme: dict[str, str] | None) -> str | None:
     if not theme:
         return None
     return theme.get(_SCHEME_MAP.get(name, name))
+
+
+def _theme_fonts(path: Path) -> dict[str, str]:
+    """Шрифты темы: {'major': latin главных, 'minor': latin второстепенных}."""
+    fonts: dict[str, str] = {}
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names = sorted(
+                n for n in zf.namelist()
+                if n.startswith("ppt/theme/theme") and n.endswith(".xml")
+            )
+            if not names:
+                return fonts
+            root = ET.fromstring(zf.read(names[0]))
+    except Exception:  # noqa: BLE001
+        return fonts
+    scheme = None
+    for elem in root.iter():
+        if _local(elem.tag) == "fontScheme":
+            scheme = elem
+            break
+    if scheme is None:
+        return fonts
+    for group_name, key in (("majorFont", "major"), ("minorFont", "minor")):
+        for child in scheme:
+            if _local(child.tag) != group_name:
+                continue
+            for sub in child:
+                if _local(sub.tag) == "latin":
+                    fonts[key] = sub.get("typeface") or ""
+                    break
+            break
+    return fonts
+
+
+def _resolve_font_name(name, theme_fonts: dict[str, str] | None) -> str | None:
+    """Тематический шрифт (+mj-lt/+mn-lt/...) -> имя из темы или как есть."""
+    if not name:
+        return None
+    if name.startswith("+mj") and theme_fonts and theme_fonts.get("major"):
+        return theme_fonts["major"]
+    if name.startswith("+mn") and theme_fonts and theme_fonts.get("minor"):
+        return theme_fonts["minor"]
+    if name.startswith("+"):
+        return None
+    return name
+
+
+def _scheme_color(scheme_name: str, theme: dict[str, str] | None):
+    """QColor имени схемы темы (accent1 и т.п.) или None."""
+    from PySide6.QtGui import QColor
+
+    hexval = _scheme_hex(scheme_name, theme)
+    if not hexval:
+        return None
+    try:
+        return QColor(int(hexval[0:2], 16), int(hexval[2:4], 16), int(hexval[4:6], 16))
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _apply_lum(color, mod: float | None = None, off: float | None = None):
+    """lumMod/lumOff над готовым QColor (как в _resolve_color_elem)."""
+    from PySide6.QtGui import QColor
+
+    h, s, lum, a = color.getHslF()
+    if mod is not None:
+        lum = max(0.0, min(1.0, lum * mod))
+    if off is not None:
+        lum = max(0.0, min(1.0, lum + off))
+    return QColor.fromHslF(h if h >= 0 else 0.0, s, lum, a)
 
 
 def _blend(c1, c2, t: float):
@@ -588,10 +661,221 @@ def _shape_path(shape, rect):
     return path
 
 
+# --- стили текста мастеров и макетов (txStyles / lstStyle) -----------------
+#
+# Реальные презентации почти никогда не задают размер/цвет текста прямо
+# в прогонах: всё берётся из стилей мастера (titleStyle/bodyStyle/otherStyle)
+# и lstStyle макетов. Без этого встроенный рендер рисовал бы текст 18pt —
+# здесь разбираем эти уровни и подмешиваем недостающие свойства.
+
+
+def _bool_attr(elem, name: str):
+    val = elem.get(name)
+    if val is None:
+        return None
+    if val in ("1", "true", "on"):
+        return True
+    if val in ("0", "false", "off"):
+        return False
+    return None
+
+
+def _parse_level_style(p_pr) -> dict:
+    """Словарь свойств абзацного уровня из a:lvlNpPr (пустые ключи = не задано)."""
+    style: dict = {}
+    if p_pr is None:
+        return style
+    try:
+        from pptx.oxml.ns import qn
+
+        def child_of(parent, tag):
+            return parent.find(qn(tag)) if parent is not None else None
+
+        algn = p_pr.get("algn")
+        if algn in ("l", "ctr", "r", "just", "dist"):
+            style["algn"] = {"l": "left", "ctr": "center", "r": "right",
+                             "just": "justify", "dist": "justify"}[algn]
+        def_rpr = child_of(p_pr, "a:defRPr")
+        if def_rpr is not None:
+            sz = def_rpr.get("sz")
+            if sz:
+                try:
+                    style["sz_pt"] = int(sz) / 100.0
+                except (TypeError, ValueError):
+                    pass
+            style["b"] = _bool_attr(def_rpr, "b")
+            style["i"] = _bool_attr(def_rpr, "i")
+            u_val = def_rpr.get("u")
+            if u_val is not None:
+                style["u"] = u_val != "none"
+            solid = child_of(def_rpr, "a:solidFill")
+            if solid is not None:
+                style["color_elem"] = _color_child(solid)
+            latin = child_of(def_rpr, "a:latin")
+            if latin is not None and latin.get("typeface"):
+                style["latin"] = latin.get("typeface")
+        ln_spc = child_of(p_pr, "a:lnSpc")
+        if ln_spc is not None:
+            pct = child_of(ln_spc, "a:spcPct")
+            if pct is not None and pct.get("val"):
+                try:
+                    style["ln_spc"] = int(pct.get("val")) / 100000.0
+                except (TypeError, ValueError):
+                    pass
+        for key, tag in (("spc_bef_pt", "a:spcBef"), ("spc_aft_pt", "a:spcAft")):
+            holder = child_of(p_pr, tag)
+            if holder is None:
+                continue
+            pts = child_of(holder, "a:spcPts")
+            if pts is not None and pts.get("val"):
+                try:
+                    style[key] = int(pts.get("val")) / 100.0
+                except (TypeError, ValueError):
+                    pass
+            elif key == "spc_bef_pt" and style.get("sz_pt"):
+                pct = child_of(holder, "a:spcPct")
+                if pct is not None and pct.get("val"):
+                    try:
+                        style[key] = int(pct.get("val")) / 100000.0 * style["sz_pt"]
+                    except (TypeError, ValueError):
+                        pass
+        if p_pr.find(qn("a:buNone")) is not None:
+            style["bu_kind"] = "none"
+        else:
+            bu_char = p_pr.find(qn("a:buChar"))
+            bu_auto = p_pr.find(qn("a:buAutoNum"))
+            if bu_char is not None:
+                style["bu_kind"] = "char"
+                style["bu_char"] = bu_char.get("char") or "•"
+            elif bu_auto is not None:
+                style["bu_kind"] = "auto"
+                style["bu_type"] = bu_auto.get("type") or "arabicPeriod"
+    except Exception:  # noqa: BLE001
+        return style
+    return {k: v for k, v in style.items() if v is not None}
+
+
+def _levels_from_container(container) -> list[dict]:
+    """lvl1pPr..lvl9pPr из lstStyle/titleStyle/... в список по уровням."""
+    levels: list[dict] = []
+    if container is None:
+        return levels
+    for child in container:
+        tag = _local(child.tag)
+        if tag.startswith("lvl") and tag.endswith("pPr"):
+            digits = "".join(c for c in tag if c.isdigit())
+            idx = (int(digits) - 1) if digits else len(levels)
+            while len(levels) <= idx:
+                levels.append({})
+            levels[idx] = _parse_level_style(child)
+    return levels
+
+
+def _shape_level_styles(shape) -> list[dict] | None:
+    """Уровни из lstStyle текстового фрейма фигуры (None, если lstStyle нет)."""
+    try:
+        from pptx.oxml.ns import qn
+
+        lst = shape.text_frame._txBody.find(qn("a:lstStyle"))
+    except Exception:  # noqa: BLE001
+        return None
+    if lst is None:
+        return None
+    levels = _levels_from_container(lst)
+    return levels or None
+
+
+def _master_tx_styles(master) -> dict[str, list[dict]]:
+    """txStyles мастера: {'title': [...], 'body': [...], 'other': [...]}."""
+    result: dict[str, list[dict]] = {"title": [], "body": [], "other": []}
+    if master is None:
+        return result
+    try:
+        from pptx.oxml.ns import qn
+
+        tx_styles = master._element.find(qn("p:txStyles"))
+    except Exception:  # noqa: BLE001
+        return result
+    if tx_styles is None:
+        return result
+    name_map = {"titleStyle": "title", "bodyStyle": "body", "otherStyle": "other"}
+    for child in tx_styles:
+        key = name_map.get(_local(child.tag))
+        if key:
+            result[key] = _levels_from_container(child)
+    return result
+
+
+def _merge_level_styles(base: list[dict], override: list[dict] | None) -> list[dict]:
+    """Поуровневый мердж: непустые поля override выигрывают."""
+    if not override:
+        return list(base)
+    merged: list[dict] = []
+    for i in range(max(len(base), len(override))):
+        level = {}
+        if i < len(base):
+            level.update(base[i])
+        if i < len(override):
+            level.update(override[i])
+        merged.append(level)
+    return merged
+
+
+def _placeholder_kind(shape) -> str:
+    """'title'/'body'/'other' по типу плейсхолдера (для выбора txStyles)."""
+    try:
+        if not shape.is_placeholder:
+            return "other"
+        ph_type = str(shape.placeholder_format.type).split(" ")[0].upper()
+    except Exception:  # noqa: BLE001
+        return "other"
+    if ph_type in ("TITLE", "CENTER_TITLE"):
+        return "title"
+    if ph_type in ("BODY", "OBJECT", "SUBTITLE"):
+        return "body"
+    return "other"
+
+
+def _shape_style_levels(shape, ctx) -> list[dict] | None:
+    """Итоговые уровни стиля текста фигуры: мастер -> макет -> фигура."""
+    if not ctx:
+        return None
+    tx_styles = ctx.get("tx_styles") or {}
+    levels = list(tx_styles.get(_placeholder_kind(shape)) or [])
+    idx = _placeholder_idx(shape)
+    layout_lst = ctx.get("layout_lst") or {}
+    if idx is not None and idx in layout_lst:
+        levels = _merge_level_styles(levels, layout_lst[idx])
+    own = _shape_level_styles(shape)
+    if own:
+        levels = _merge_level_styles(levels, own)
+    return levels or None
+
+
+def _layout_level_styles(layout) -> dict[int, list[dict]]:
+    """lstStyle плейсхолдеров макета по idx."""
+    result: dict[int, list[dict]] = {}
+    if layout is None:
+        return result
+    try:
+        shapes = list(layout.shapes)
+    except Exception:  # noqa: BLE001
+        return result
+    for shape in shapes:
+        idx = _placeholder_idx(shape)
+        if idx is None:
+            continue
+        levels = _shape_level_styles(shape)
+        if levels:
+            result[idx] = levels
+    return result
+
+
 # --- текст ----------------------------------------------------------------
 
 
-def _run_color(run, default, theme: dict[str, str] | None = None):
+def _run_explicit_color(run, theme: dict[str, str] | None = None):
+    """Явный цвет прогона (RGB или тема в rPr) или None, если не задан."""
     try:
         rgb = run.font.color.rgb
     except Exception:  # noqa: BLE001
@@ -609,7 +893,12 @@ def _run_color(run, default, theme: dict[str, str] | None = None):
                 return themed
         except Exception:  # noqa: BLE001
             pass
-    return default
+    return None
+
+
+def _run_color(run, default, theme: dict[str, str] | None = None):
+    color = _run_explicit_color(run, theme)
+    return color if color is not None else default
 
 
 def _autofit_scale(text_frame) -> tuple[float, float]:
@@ -633,39 +922,52 @@ def _autofit_scale(text_frame) -> tuple[float, float]:
     return font_scale, line_factor
 
 
-def _bullet_prefix(para, counters: dict) -> str:
-    """Маркер абзаца из pPr: buChar/buAutoNum/buBlip."""
+def _bullet_prefix(para, counters: dict, lvl_style: dict | None = None) -> str:
+    """Маркер абзаца: явный buChar/buAutoNum из pPr или из стиля уровня."""
+    level = 0
+    try:
+        level = int(para.level or 0)
+    except Exception:  # noqa: BLE001
+        level = 0
+
+    def numbered(kind: str) -> str:
+        key = (level, kind)
+        counters[key] = counters.get(key, 0) + 1
+        return f"{counters[key]}.  "
+
+    p_pr = None
     try:
         p_pr = para._pPr
     except Exception:  # noqa: BLE001
-        return ""
-    if p_pr is None:
-        return ""
-    prefix = ""
-    try:
-        from pptx.oxml.ns import qn
-
-        bu_char = p_pr.find(qn("a:buChar"))
-        bu_auto = p_pr.find(qn("a:buAutoNum"))
-        if p_pr.find(qn("a:buNone")) is not None:
-            return ""
-        level = 0
+        p_pr = None
+    if p_pr is not None:
         try:
-            level = int(para.level or 0)
+            from pptx.oxml.ns import qn
+
+            if p_pr.find(qn("a:buNone")) is not None:
+                return ""
+            bu_char = p_pr.find(qn("a:buChar"))
+            bu_auto = p_pr.find(qn("a:buAutoNum"))
+            if bu_char is not None:
+                return (bu_char.get("char") or "•") + "  "
+            if bu_auto is not None:
+                return numbered(bu_auto.get("type") or "arabicPeriod")
         except Exception:  # noqa: BLE001
-            level = 0
-        if bu_char is not None:
-            prefix = (bu_char.get("char") or "•") + "  "
-        elif bu_auto is not None:
-            key = (level, bu_auto.get("type") or "arabicPeriod")
-            counters[key] = counters.get(key, 0) + 1
-            prefix = f"{counters[key]}.  "
-    except Exception:  # noqa: BLE001
-        return ""
-    return prefix
+            pass
+    if lvl_style:
+        kind = lvl_style.get("bu_kind")
+        if kind == "none":
+            return ""
+        if kind == "char":
+            return (lvl_style.get("bu_char") or "•") + "  "
+        if kind == "auto":
+            return numbered(lvl_style.get("bu_type") or "arabicPeriod")
+    return ""
 
 
-def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None) -> None:
+def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None,
+                     style_levels=None, theme_fonts=None, bold_default=None,
+                     anchor_override=None) -> None:
     from PySide6.QtGui import QFont, QTextDocument
 
     if not (text_frame.text or "").strip():
@@ -690,43 +992,79 @@ def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None
     counters: dict = {}
     parts: list[str] = []
     for para in text_frame.paragraphs:
+        lvl: dict = {}
+        if style_levels:
+            try:
+                para_level = int(para.level or 0)
+            except Exception:  # noqa: BLE001
+                para_level = 0
+            idx = max(0, min(para_level, len(style_levels) - 1))
+            lvl = style_levels[idx] or {}
         align = "left"
         try:
             name = getattr(para.alignment, "name", "") or ""
-            align = {"CENTER": "center", "RIGHT": "right", "JUSTIFY": "justify"}.get(name, "left")
+            align_map = {"CENTER": "center", "RIGHT": "right", "JUSTIFY": "justify"}
+            if name in align_map:
+                align = align_map[name]
+            elif lvl.get("algn"):
+                align = lvl["algn"]
         except Exception:  # noqa: BLE001
-            align = "left"
+            align = lvl.get("algn") or "left"
         style = f"text-align:{align};"
         try:
             if para.space_before is not None:
                 style += f"margin-top:{_pt(para.space_before) * scale:.1f}px;"
+            elif lvl.get("spc_bef_pt") is not None:
+                style += f"margin-top:{lvl['spc_bef_pt'] * scale:.1f}px;"
             if para.space_after is not None:
                 style += f"margin-bottom:{_pt(para.space_after) * scale:.1f}px;"
-            if para.line_spacing:
-                style += f"line-height:{float(para.line_spacing) * line_factor:.3f};"
+            elif lvl.get("spc_aft_pt") is not None:
+                style += f"margin-bottom:{lvl['spc_aft_pt'] * scale:.1f}px;"
+            line_spacing = para.line_spacing or lvl.get("ln_spc")
+            if line_spacing:
+                style += f"line-height:{float(line_spacing) * line_factor:.3f};"
         except Exception:  # noqa: BLE001
             pass
-        prefix = _bullet_prefix(para, counters)
+        prefix = _bullet_prefix(para, counters, lvl)
         _run_html: list[str] = []
         for run in para.runs:
             if not run.text:
                 continue
             rstyle = ""
             try:
-                size_px = (run.font.size.pt * scale * font_scale) if run.font.size is not None else default_px
+                if run.font.size is not None:
+                    size_px = run.font.size.pt * scale * font_scale
+                elif lvl.get("sz_pt"):
+                    size_px = lvl["sz_pt"] * scale * font_scale
+                else:
+                    size_px = default_px
             except Exception:  # noqa: BLE001
                 size_px = default_px
             rstyle += f"font-size:{size_px:.1f}px;"
-            color = _run_color(run, default_color, theme)
+            color = _run_explicit_color(run, theme)
+            if color is None and lvl.get("color_elem") is not None:
+                color = _resolve_color_elem(lvl["color_elem"], theme)
+            if color is None:
+                color = default_color
             rstyle += f"color:#{color.name()[1:]};"
             try:
-                if run.font.bold:
+                bold = run.font.bold
+                if bold is None:
+                    bold = lvl.get("b", bold_default)
+                if bold:
                     rstyle += "font-weight:bold;"
-                if run.font.italic:
+                italic = run.font.italic
+                if italic is None:
+                    italic = lvl.get("i")
+                if italic:
                     rstyle += "font-style:italic;"
-                if run.font.underline:
+                underline = run.font.underline
+                if underline is None:
+                    underline = lvl.get("u")
+                if underline:
                     rstyle += "text-decoration:underline;"
-                fname = (run.font.name or "").replace("'", "").replace('"', "")
+                fname = run.font.name or _resolve_font_name(lvl.get("latin"), theme_fonts)
+                fname = (fname or "").replace("'", "").replace('"', "")
                 if fname:
                     rstyle += f"font-family:'{fname}';"
             except Exception:  # noqa: BLE001
@@ -752,11 +1090,12 @@ def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None
     doc.setTextWidth(inner.width())
     doc_height = doc.size().height()
 
-    anchor_name = ""
-    try:
-        anchor_name = getattr(text_frame.vertical_anchor, "name", "") or ""
-    except Exception:  # noqa: BLE001
-        anchor_name = ""
+    anchor_name = anchor_override or ""
+    if not anchor_name:
+        try:
+            anchor_name = getattr(text_frame.vertical_anchor, "name", "") or ""
+        except Exception:  # noqa: BLE001
+            anchor_name = ""
     y = inner.y()
     if anchor_name == "MIDDLE":
         y += max(0.0, (inner.height() - doc_height) / 2)
@@ -770,10 +1109,129 @@ def _draw_text_frame(painter, text_frame, rect, scale, default_color, theme=None
     painter.restore()
 
 
+# --- стили таблиц темы ------------------------------------------------------
+#
+# Таблица в файле часто не задаёт заливки ячеек, а ссылается на стиль темы
+# (a:tblStyleLst, напр. Medium Style 2 Accent 1): шапка и полосатая
+# раскраска берутся оттуда. Парсим стили из темы; если темы без стилей
+# (как у python-pptx по умолчанию) — приближаем дефолтный стиль по его GUID.
+
+_DEFAULT_TABLE_GUID = "5C22544A7EE64342B04885BDC9FD1C3A"  # Medium Style 2 Accent 1
+_TABLE_REGIONS = ("tcStyle", "firstRow", "lastRow", "firstCol", "lastCol",
+                  "band1H", "band2H", "band1V", "band2V")
+
+
+def _norm_guid(value: str) -> str:
+    return "".join(ch for ch in (value or "") if ch.isalnum()).upper()
+
+
+def _theme_table_styles(path: Path) -> dict[str, dict]:
+    """tblStyleLst темы: guid -> {'regions': {имя: {fill, font_b, font_color}}}.
+
+    fill/font_color: ('elem', элемент) или ('color', QColor) или None.
+    """
+    styles: dict[str, dict] = {}
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names = sorted(
+                n for n in zf.namelist()
+                if n.startswith("ppt/theme/theme") and n.endswith(".xml")
+            )
+            if not names:
+                return styles
+            root = ET.fromstring(zf.read(names[0]))
+    except Exception:  # noqa: BLE001
+        return styles
+    lst = None
+    for elem in root.iter():
+        if _local(elem.tag) == "tblStyleLst":
+            lst = elem
+            break
+    if lst is None:
+        return styles
+    for tbl_style in lst:
+        if _local(tbl_style.tag) != "tblStyle":
+            continue
+        guid = _norm_guid(tbl_style.get("styleId") or "")
+        if not guid:
+            continue
+        regions: dict[str, dict] = {}
+        for region_elem in tbl_style:
+            rname = _local(region_elem.tag)
+            if rname not in _TABLE_REGIONS:
+                continue
+            region: dict = {"fill": None, "font_b": None, "font_color": None}
+            for child in region_elem:
+                ctag = _local(child.tag)
+                if ctag in ("cellFill", "fill"):
+                    region["fill"] = ("elem", child)
+                elif ctag == "font":
+                    b_val = child.get("b")
+                    if b_val is not None:
+                        region["font_b"] = b_val in ("1", "true", "on")
+                    for sub in child:
+                        if _local(sub.tag) == "solidFill":
+                            color_elem = _color_child(sub)
+                            if color_elem is not None:
+                                region["font_color"] = ("elem", color_elem)
+                elif ctag in ("solidFill", "gradFill", "noFill", "blipFill", "pattFill"):
+                    region["fill"] = ("elem", region_elem)
+            regions[rname] = region
+        styles[guid] = {"regions": regions}
+    return styles
+
+
+def _default_medium2_regions(theme) -> dict:
+    """Приближение Medium Style 2 Accent 1, когда в теме нет tblStyleLst."""
+    from PySide6.QtGui import QColor
+
+    accent = _scheme_color("accent1", theme) or _accent_cycle_color(0, theme)
+    bg1 = _scheme_color("bg1", theme) or QColor(255, 255, 255)
+    return {
+        "tcStyle": {"fill": ("color", bg1), "font_b": None, "font_color": None},
+        "firstRow": {
+            "fill": ("color", _apply_lum(accent, mod=0.6)),
+            "font_b": True,
+            "font_color": ("color", QColor(255, 255, 255)),
+        },
+        "band1H": {"fill": ("color", _apply_lum(accent, mod=0.2, off=0.8)), "font_b": None, "font_color": None},
+        "band2H": {"fill": ("color", bg1), "font_b": None, "font_color": None},
+    }
+
+
+def _region_fill(region, theme, cell_rect, scale):
+    """(QBrush|None, QColor|None) заливки региона стиля таблицы."""
+    from PySide6.QtGui import QBrush
+
+    if not region:
+        return None, None
+    fill = region.get("fill")
+    if not fill:
+        return None, None
+    kind, value = fill
+    if kind == "color":
+        return QBrush(value), value
+    brush = _fill_brush(value, theme, cell_rect, scale)
+    color = _solid_fill_color(value, theme)
+    return brush, color
+
+
+def _region_font_color(region, theme):
+    if not region:
+        return None
+    font_color = region.get("font_color")
+    if not font_color:
+        return None
+    kind, value = font_color
+    if kind == "color":
+        return value
+    return _resolve_color_elem(value, theme)
+
+
 # --- таблицы и картинки ---------------------------------------------------
 
 
-def _draw_table(painter, shape, rect, scale, theme=None) -> None:
+def _draw_table(painter, shape, rect, scale, theme=None, table_styles=None) -> None:
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QBrush, QColor, QPen
 
@@ -781,12 +1239,64 @@ def _draw_table(painter, shape, rect, scale, theme=None) -> None:
         table = shape.table
         col_ws = [max(1.0, _pt(c.width) * scale) for c in table.columns]
         row_hs = [max(1.0, _pt(r.height) * scale) for r in table.rows]
+        n_rows = len(table.rows)
+        n_cols = len(table.columns)
     except Exception:  # noqa: BLE001
         return
     total_w = sum(col_ws) or 1.0
     col_ws = [w * rect.width() / total_w for w in col_ws]
     total_h = sum(row_hs) or 1.0
     row_hs = [h * rect.height() / total_h for h in row_hs]
+
+    # Стиль таблицы из темы (tblPr: флаги и GUID стиля).
+    regions: dict = {}
+    flags = {"firstRow": False, "lastRow": False, "firstCol": False,
+             "lastCol": False, "bandRow": False, "bandCol": False}
+    try:
+        tbl_pr = None
+        for child in shape.table._tbl:
+            if _local(child.tag) == "tblPr":
+                tbl_pr = child
+                break
+        if tbl_pr is not None:
+            for name in flags:
+                flags[name] = tbl_pr.get(name) in ("1", "true", "on")
+            style_id = ""
+            for child in tbl_pr:
+                if _local(child.tag) == "tableStyleId":
+                    style_id = child.text or ""
+                    break
+            guid = _norm_guid(style_id)
+            if table_styles and guid in table_styles:
+                regions = table_styles[guid].get("regions") or {}
+            elif guid == _DEFAULT_TABLE_GUID:
+                regions = _default_medium2_regions(theme)
+    except Exception:  # noqa: BLE001
+        regions = {}
+
+    def region_for(r: int, c: int) -> dict:
+        region: dict = {}
+        if "tcStyle" in regions:
+            region = regions["tcStyle"]
+        if flags["bandRow"]:
+            band_idx = r - (1 if flags["firstRow"] else 0)
+            band_name = "band1H" if band_idx % 2 == 0 else "band2H"
+            if band_name in regions:
+                region = regions[band_name]
+        if flags["bandCol"]:
+            band_name = "band1V" if c % 2 == 0 else "band2V"
+            if band_name in regions:
+                region = regions[band_name]
+        if flags["firstCol"] and c == 0 and "firstCol" in regions:
+            region = regions["firstCol"]
+        if flags["lastCol"] and c == n_cols - 1 and "lastCol" in regions:
+            region = regions["lastCol"]
+        if flags["lastRow"] and r == n_rows - 1 and "lastRow" in regions:
+            region = regions["lastRow"]
+        if flags["firstRow"] and r == 0 and "firstRow" in regions:
+            region = regions["firstRow"]
+        return region
+
     border = QPen(QColor(160, 160, 160))
     border.setWidthF(max(0.5, scale * 0.5))
     y = rect.y()
@@ -800,20 +1310,38 @@ def _draw_table(painter, shape, rect, scale, theme=None) -> None:
             except Exception:  # noqa: BLE001
                 tc_pr = None
             brush = _fill_brush(tc_pr, theme, cell_rect, scale) if tc_pr is not None else None
+            fill_color = _solid_fill_color(tc_pr, theme) if tc_pr is not None else None
             if brush is None:
                 solid = _solid_color(getattr(cell, "fill", None), theme)
                 brush = QBrush(solid) if solid is not None else None
+                if fill_color is None:
+                    fill_color = solid
+            region = region_for(r, c)
+            if brush is None and region:
+                brush, region_color = _region_fill(region, theme, cell_rect, scale)
+                if fill_color is None:
+                    fill_color = region_color
             if brush is not None:
                 painter.fillRect(cell_rect, brush)
             painter.setPen(border)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(cell_rect)
-            fill_color = _solid_fill_color(tc_pr, theme) if tc_pr is not None else None
-            if fill_color is None:
-                fill_color = _solid_color(getattr(cell, "fill", None), theme)
-            default = _qcolor_from_rgb((255, 255, 255)) if _is_dark(fill_color) else _qcolor_from_rgb((0, 0, 0))
+            default = _region_font_color(region, theme)
+            if default is None:
+                default = (_qcolor_from_rgb((255, 255, 255)) if _is_dark(fill_color)
+                           else _qcolor_from_rgb((0, 0, 0)))
+            # По умолчанию текст в ячейках PowerPoint центрирует по вертикали.
+            cell_anchor = "MIDDLE"
             try:
-                _draw_text_frame(painter, cell.text_frame, cell_rect, scale, default, theme)
+                va = cell.vertical_anchor
+                if va is not None:
+                    cell_anchor = getattr(va, "name", "MIDDLE") or "MIDDLE"
+            except Exception:  # noqa: BLE001
+                cell_anchor = "MIDDLE"
+            try:
+                _draw_text_frame(painter, cell.text_frame, cell_rect, scale, default, theme,
+                                 bold_default=region.get("font_b") if region else None,
+                                 anchor_override=cell_anchor)
             except Exception:  # noqa: BLE001
                 pass
             x += col_ws[c]
@@ -843,6 +1371,527 @@ def _draw_picture(painter, shape, rect) -> None:
         return
 
 
+# --- диаграммы ------------------------------------------------------------
+
+_CHART_ACCENT_FALLBACK = ["4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"]
+
+
+def _accent_cycle_color(idx: int, theme):
+    from PySide6.QtGui import QColor
+
+    names = ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"]
+    color = _scheme_color(names[idx % 6], theme)
+    if color is not None:
+        return color
+    hexval = _CHART_ACCENT_FALLBACK[idx % 6]
+    return QColor(int(hexval[0:2], 16), int(hexval[2:4], 16), int(hexval[4:6], 16))
+
+
+def _ser_sp_pr(ser_elem):
+    if ser_elem is None:
+        return None
+    for child in ser_elem:
+        if _local(child.tag) == "spPr":
+            return child
+    return None
+
+
+def _series_solid_color(ser_elem, theme, idx: int):
+    sp_pr = _ser_sp_pr(ser_elem)
+    color = _solid_fill_color(sp_pr, theme) if sp_pr is not None else None
+    return color if color is not None else _accent_cycle_color(idx, theme)
+
+
+def _point_colors(ser_elem, theme, count: int) -> list:
+    """Цвета точек (c:dPt) или цикл акцентов по умолчанию."""
+    pts: dict[int, object] = {}
+    if ser_elem is not None:
+        for child in ser_elem:
+            if _local(child.tag) != "dPt":
+                continue
+            pidx = None
+            psp = None
+            for sub in child:
+                stag = _local(sub.tag)
+                if stag == "idx":
+                    try:
+                        pidx = int(sub.get("val") or -1)
+                    except (TypeError, ValueError):
+                        pidx = None
+                elif stag == "spPr":
+                    psp = sub
+            if pidx is not None and pidx >= 0:
+                pts[pidx] = _solid_fill_color(psp, theme)
+    return [pts.get(i) or _accent_cycle_color(i, theme) for i in range(count)]
+
+
+def _nice_max(value: float) -> float:
+    import math
+
+    if value <= 0:
+        return 1.0
+    exp = math.floor(math.log10(value))
+    frac = value / (10 ** exp)
+    for nice in (1, 2, 2.5, 5, 10):
+        if frac <= nice:
+            return nice * (10 ** exp)
+    return 10 * (10 ** exp)
+
+
+def _fmt_num(value) -> str:
+    try:
+        fv = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if fv == int(fv) and abs(fv) < 1e15:
+        return f"{int(fv):,}"
+    return f"{fv:.2f}".rstrip("0").rstrip(".")
+
+
+def _draw_chart(painter, shape, rect, scale, ctx=None) -> None:
+    """Диаграмма python-pptx: столбцы/бары/линии/области/круг/кольцо/точки."""
+    import math
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainterPath, QPen
+
+    theme = (ctx or {}).get("theme")
+    try:
+        chart = shape.chart
+        chart_type = str(chart.chart_type.name).upper()
+    except Exception:  # noqa: BLE001
+        return
+    series: list[dict] = []
+    categories: list[str] = []
+    has_data_labels = False
+    try:
+        for plot in chart.plots:
+            try:
+                if not categories:
+                    categories = [str(c) for c in plot.categories]
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                has_data_labels = has_data_labels or bool(plot.has_data_labels)
+            except Exception:  # noqa: BLE001
+                pass
+            for ser in plot.series:
+                values: list[float] = []
+                for v in (ser.values or ()):
+                    try:
+                        values.append(float(v))
+                    except (TypeError, ValueError):
+                        values.append(0.0)
+                xvalues = None
+                try:
+                    xv = ser.xvalues
+                    if xv is not None:
+                        xvalues = [float(x) for x in xv]
+                except Exception:  # noqa: BLE001
+                    xvalues = None
+                try:
+                    sname = str(ser.name or "")
+                except Exception:  # noqa: BLE001
+                    sname = ""
+                series.append({
+                    "name": sname,
+                    "values": values,
+                    "xvalues": xvalues,
+                    "elem": getattr(ser, "_ser", None),
+                })
+    except Exception:  # noqa: BLE001
+        return
+    if not series:
+        return
+
+    is_pie = chart_type.startswith("PIE") or chart_type.startswith("DOUGHNUT")
+    is_doughnut = chart_type.startswith("DOUGHNUT")
+    is_scatter = "SCATTER" in chart_type
+    is_bar = chart_type.startswith("BAR_")
+    is_line = chart_type.startswith("LINE")
+    is_area = chart_type.startswith("AREA")
+    is_stacked = "STACKED" in chart_type and not is_pie and not is_scatter
+    is_pct = "100" in chart_type
+
+    ncat = max([len(categories)] + [len(s["values"]) for s in series] or [0])
+    if is_pct and ncat:
+        for ci in range(ncat):
+            total = sum(abs(s["values"][ci]) if ci < len(s["values"]) else 0.0 for s in series) or 1.0
+            for s in series:
+                if ci < len(s["values"]):
+                    s["values"][ci] = s["values"][ci] / total * 100.0
+    # Stacked для столбцов/баров накапливается при отрисовке ниже,
+    # для линий/областей — там же по ходу отрисовки серий.
+
+    bg_color = _scheme_color("bg1", theme) or QColor(255, 255, 255)
+    tx_color = _scheme_color("tx1", theme) or QColor(0, 0, 0)
+    painter.fillRect(rect, QBrush(bg_color))
+    border_pen = QPen(QColor(200, 200, 200))
+    border_pen.setWidthF(max(0.5, 0.75 * scale))
+    painter.setPen(border_pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRect(rect)
+
+    def make_font(pt_size: float, bold: bool = False) -> QFont:
+        font = QFont("Calibri")
+        font.setPixelSize(max(6, int(round(pt_size * scale))))
+        font.setBold(bold)
+        return font
+
+    def draw_centered(text: str, cx: float, cy: float, pt_size: float, bold: bool = False) -> None:
+        font = make_font(pt_size, bold)
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        w = metrics.horizontalAdvance(text)
+        h = metrics.height()
+        painter.setPen(tx_color)
+        painter.drawText(int(cx - w / 2), int(cy - h / 2), text)
+
+    # Заголовок диаграммы.
+    top_used = 10 * scale
+    try:
+        if chart.has_title:
+            title_text = (chart.chart_title.text_frame.text or "").strip()
+            if title_text:
+                draw_centered(title_text, rect.center().x(), rect.top() + 16 * scale, 13, bold=True)
+                top_used = 26 * scale
+    except Exception:  # noqa: BLE001
+        pass
+
+    has_legend = False
+    try:
+        has_legend = bool(chart.has_legend)
+    except Exception:  # noqa: BLE001
+        has_legend = False
+    bottom_used = 12 * scale + (20 * scale if has_legend else 0)
+
+    def draw_legend(entries) -> None:
+        if not entries:
+            return
+        font = make_font(9.5)
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        swatch = 10 * scale
+        gap = 14 * scale
+        widths = [swatch + 4 * scale + metrics.horizontalAdvance(label) for _c, label in entries]
+        total_w = sum(widths) + gap * (len(entries) - 1)
+        x = rect.center().x() - total_w / 2
+        cy = rect.bottom() - 11 * scale
+        is_line_like = is_line or is_area or is_scatter
+        for (color, label), w in zip(entries, widths):
+            if is_line_like:
+                pen = QPen(color)
+                pen.setWidthF(max(1.0, 2 * scale))
+                painter.setPen(pen)
+                painter.drawLine(int(x), int(cy), int(x + swatch), int(cy))
+            else:
+                painter.setPen(QColor(120, 120, 120))
+                painter.setBrush(QBrush(color))
+                painter.drawRect(int(x), int(cy - swatch / 2), int(swatch), int(swatch))
+            painter.setPen(tx_color)
+            painter.drawText(int(x + swatch + 4 * scale), int(cy + metrics.ascent() / 2), label)
+            x += w + gap
+
+    if is_pie:
+        first = series[0]
+        values = first["values"]
+        total = sum(abs(v) for v in values)
+        plot_rect = rect.adjusted(10 * scale, top_used, -10 * scale, -bottom_used)
+        cx, cy = plot_rect.center().x(), plot_rect.center().y()
+        radius = min(plot_rect.width(), plot_rect.height()) / 2 * 0.94
+        if total <= 0 or radius <= 0:
+            return
+        colors = _point_colors(first["elem"], theme, len(values))
+        # Индивидуальная заливка ряда перекрывает цикл акцентов, если задана.
+        ser_color = _series_solid_color(first["elem"], theme, 0)
+        ser_sp_pr = _ser_sp_pr(first["elem"])
+        has_dpt = first["elem"] is not None and any(
+            _local(c.tag) == "dPt" for c in first["elem"])
+        if ser_sp_pr is not None and _solid_fill_color(ser_sp_pr, theme) is not None and not has_dpt:
+            colors = [ser_color] * len(values)
+        inner_r = radius * 0.52 if is_doughnut else 0.0
+        exploded = radius * 0.05 if "EXPLODED" in chart_type else 0.0
+        angle = -math.pi / 2  # старт сверху, дальше по часовой (y вниз)
+        slices = []
+        for i, v in enumerate(values):
+            sweep = abs(v) / total * 2 * math.pi
+            slices.append((angle, sweep, i))
+            angle += sweep
+
+        def arc_path(a0, a1, ccx, ccy) -> QPainterPath:
+            path = QPainterPath()
+            steps = max(2, int(abs(a1 - a0) / math.radians(2)) + 1)
+            path.moveTo(ccx, ccy)
+            for k in range(steps + 1):
+                a = a0 + (a1 - a0) * k / steps
+                path.lineTo(ccx + radius * math.cos(a), ccy + radius * math.sin(a))
+            path.closeSubpath()
+            if inner_r > 0:
+                hole = QPainterPath()
+                for k in range(steps + 1):
+                    a = a1 - (a1 - a0) * k / steps
+                    xh, yh = ccx + inner_r * math.cos(a), ccy + inner_r * math.sin(a)
+                    if k == 0:
+                        hole.moveTo(xh, yh)
+                    else:
+                        hole.lineTo(xh, yh)
+                hole.closeSubpath()
+                path = path.subtracted(hole)
+            return path
+
+        for a0, sweep, i in slices:
+            mid = a0 + sweep / 2
+            offx = exploded * math.cos(mid)
+            offy = exploded * math.sin(mid)
+            painter.setPen(QColor(255, 255, 255))
+            painter.setBrush(QBrush(colors[i]))
+            painter.fillPath(arc_path(a0, a0 + sweep, cx + offx, cy + offy), QBrush(colors[i]))
+            painter.strokePath(arc_path(a0, a0 + sweep, cx + offx, cy + offy),
+                               QPen(QBrush(QColor(255, 255, 255)), max(0.75, 1 * scale)))
+            if has_data_labels:
+                label = values[i]
+                text = _fmt_num(label)
+                lx = cx + (radius + 12 * scale) * math.cos(mid)
+                ly = cy + (radius + 12 * scale) * math.sin(mid)
+                draw_centered(text, lx, ly, 10)
+        if has_legend:
+            labels = categories if categories else [s["name"] for s in series]
+            draw_legend([(colors[i], labels[i] if i < len(labels) else f"Ряд {i + 1}")
+                         for i in range(len(values))])
+        return
+
+    # Декартовы диаграммы.
+    left_m = (58 if not is_bar else 78) * scale
+    plot_rect = rect.adjusted(left_m, top_used, -12 * scale, -bottom_used)
+    if plot_rect.width() < 20 or plot_rect.height() < 20:
+        return
+
+    vmin_data = 0.0
+    vmax_data = 0.0
+    xmin_data = None
+    xmax_data = None
+    all_vals = [v for s in series for v in s["values"]]
+    if all_vals:
+        vmax_data = max(all_vals)
+        vmin_data = min(0.0, min(all_vals))
+    if is_scatter:
+        xs = [x for s in series if s["xvalues"] for x in s["xvalues"]]
+        if xs:
+            xmin_data, xmax_data = min(xs), max(xs)
+    try:
+        vmax_axis = chart.value_axis.maximum_scale
+        if vmax_axis is not None:
+            vmax_data = float(vmax_axis)
+        vmin_axis = chart.value_axis.minimum_scale
+        if vmin_axis is not None:
+            vmin_data = float(vmin_axis)
+    except Exception:  # noqa: BLE001
+        pass
+    if is_pct:
+        vmax_data = max(vmax_data, 100.0)
+        vmin_data = min(vmin_data, 0.0)
+    vmax = _nice_max(vmax_data) if vmax_data > 0 else 1.0
+    vmin = -_nice_max(-vmin_data) if vmin_data < 0 else 0.0
+    if vmax_data and vmax_data == _nice_max(vmax_data):
+        vmax = float(vmax_data)
+    if vmin_data and vmin_data == -_nice_max(-vmin_data):
+        vmin = float(vmin_data)
+
+    grid_pen = QPen(QColor(217, 217, 217))
+    grid_pen.setWidthF(max(0.5, 0.75 * scale))
+    axis_pen = QPen(QColor(160, 160, 160))
+    axis_pen.setWidthF(max(0.5, 1 * scale))
+    tick_font = make_font(9)
+    tick_metrics = QFontMetrics(tick_font)
+    n_ticks = 5
+
+    def value_pos(v: float) -> float:
+        span = (vmax - vmin) or 1.0
+        frac = (v - vmin) / span
+        if is_bar:
+            return plot_rect.left() + frac * plot_rect.width()
+        return plot_rect.bottom() - frac * plot_rect.height()
+
+    for ti in range(n_ticks + 1):
+        tv = vmin + (vmax - vmin) * ti / n_ticks
+        pos = value_pos(tv)
+        painter.setPen(grid_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if is_bar:
+            painter.drawLine(int(pos), int(plot_rect.top()), int(pos), int(plot_rect.bottom()))
+            text = _fmt_num(tv)
+            tw = tick_metrics.horizontalAdvance(text)
+            painter.setPen(tx_color)
+            painter.setFont(tick_font)
+            painter.drawText(int(pos - tw / 2), int(plot_rect.bottom() + 14 * scale), text)
+        else:
+            painter.drawLine(int(plot_rect.left()), int(pos), int(plot_rect.right()), int(pos))
+            text = _fmt_num(tv)
+            tw = tick_metrics.horizontalAdvance(text)
+            painter.setPen(tx_color)
+            painter.setFont(tick_font)
+            painter.drawText(int(plot_rect.left() - tw - 5 * scale), int(pos + tick_metrics.ascent() / 2), text)
+
+    zero_pos = value_pos(0.0)
+    painter.setPen(axis_pen)
+    if is_bar:
+        painter.drawLine(int(zero_pos), int(plot_rect.top()), int(zero_pos), int(plot_rect.bottom()))
+    else:
+        painter.drawLine(int(plot_rect.left()), int(zero_pos), int(plot_rect.right()), int(zero_pos))
+
+    series_colors = [_series_solid_color(s["elem"], theme, i) for i, s in enumerate(series)]
+    label_font = make_font(9.5)
+    label_metrics = QFontMetrics(label_font)
+
+    def cat_label(ci: int, cx: float, cy: float, max_w: float, horizontal: bool = True) -> None:
+        if ci >= len(categories):
+            return
+        text = categories[ci]
+        if horizontal:
+            text = label_metrics.elidedText(text, Qt.TextElideMode.ElideRight, int(max_w))
+            tw = label_metrics.horizontalAdvance(text)
+            painter.setPen(tx_color)
+            painter.setFont(label_font)
+            painter.drawText(int(cx - tw / 2), int(cy + label_metrics.ascent() / 2), text)
+        else:
+            tw = label_metrics.horizontalAdvance(text)
+            painter.setPen(tx_color)
+            painter.setFont(label_font)
+            painter.drawText(int(cx - tw - 5 * scale), int(cy + label_metrics.ascent() / 2), text)
+
+    if is_scatter:
+        if xmin_data is None:
+            xmin_data, xmax_data = 0.0, 1.0
+        if xmax_data == xmin_data:
+            xmax_data = xmin_data + 1.0
+        for si, s in enumerate(series):
+            color = series_colors[si]
+            painter.setBrush(QBrush(color))
+            painter.setPen(QColor(255, 255, 255))
+            xs = s["xvalues"] or []
+            for xi, yi in zip(xs, s["values"]):
+                px = plot_rect.left() + (xi / xmax_data if xmax_data else 0) * plot_rect.width()
+                py = value_pos(yi)
+                r = 4 * scale
+                painter.drawEllipse(int(px - r), int(py - r), int(2 * r), int(2 * r))
+    elif is_bar:
+        n = max(ncat, 1)
+        group_h = plot_rect.height() / n
+        bar_h = group_h * 0.72 / max(len(series), 1)
+        step = 1
+        if n > 10:
+            step = math.ceil(n / 10)
+        for ci in range(n):
+            # первая категория — внизу (как в Office)
+            gy_top = plot_rect.bottom() - group_h * (ci + 1) + group_h * 0.14
+            if ci % step == 0:
+                cat_label(ci, plot_rect.left(), gy_top + group_h * 0.36, 0, horizontal=False)
+            cumulative = 0.0
+            for si, s in enumerate(series):
+                v = s["values"][ci] if ci < len(s["values"]) else 0.0
+                y = gy_top + si * bar_h
+                x0 = value_pos(cumulative if is_stacked else 0.0)
+                x1 = value_pos(cumulative + v if is_stacked else v)
+                painter.setPen(QColor(255, 255, 255))
+                painter.setBrush(QBrush(series_colors[si]))
+                painter.drawRect(int(min(x0, x1)), int(y), int(max(1.0, abs(x1 - x0))), int(max(1.0, bar_h * 0.86)))
+                if is_stacked:
+                    cumulative += v
+                if has_data_labels:
+                    draw_centered(_fmt_num(v), (x0 + x1) / 2, y + bar_h * 0.43, 9)
+    elif is_line or is_area:
+        n = max(ncat, 1)
+        if n == 1:
+            xs = [plot_rect.center().x()]
+        else:
+            step_x = plot_rect.width() / (n - 1)
+            xs = [plot_rect.left() + i * step_x for i in range(n)]
+        # Значения для отрисовки: при stacked — с накоплением начиная с первой серии.
+        display: list[list[float]] = []
+        bases = [0.0] * n
+        for s in series:
+            vals = []
+            for ci in range(n):
+                v = s["values"][ci] if ci < len(s["values"]) else 0.0
+                if is_stacked:
+                    vals.append(bases[ci] + v)
+                    bases[ci] += v
+                else:
+                    vals.append(v)
+            display.append(vals)
+        if is_area:
+            order = range(len(series)) if is_stacked else range(len(series) - 1, -1, -1)
+            for si in order:
+                vals = display[si]
+                path = QPainterPath()
+                base_y = value_pos(0.0)
+                path.moveTo(xs[0], base_y)
+                for ci, v in enumerate(vals):
+                    path.lineTo(xs[ci], value_pos(v))
+                path.lineTo(xs[-1], base_y)
+                path.closeSubpath()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QBrush(series_colors[si]))
+                painter.fillPath(path, QBrush(series_colors[si]))
+        for si, s in enumerate(series):
+            points = [(xs[ci], value_pos(v)) for ci, v in enumerate(display[si])]
+            if len(points) < 2:
+                continue
+            pen = QPen(series_colors[si])
+            pen.setWidthF(max(1.0, 2.25 * scale))
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            path = QPainterPath()
+            path.moveTo(*points[0])
+            for pt in points[1:]:
+                path.lineTo(*pt)
+            painter.strokePath(path, pen)
+            painter.setBrush(QBrush(series_colors[si]))
+            painter.setPen(QColor(255, 255, 255))
+            r = 3.25 * scale
+            for px, py in points:
+                painter.drawEllipse(int(px - r), int(py - r), int(2 * r), int(2 * r))
+            if has_data_labels:
+                for (px, py), v in zip(points, s["values"][:n]):
+                    draw_centered(_fmt_num(v), px, py - 10 * scale, 9)
+        step = 1
+        if n > 10:
+            step = math.ceil(n / 10)
+        group_w = plot_rect.width() / max(n, 1)
+        for ci in range(ncat):
+            if ci % step == 0 and ci < len(xs):
+                cat_label(ci, xs[ci], plot_rect.bottom() + 12 * scale, group_w * 0.95)
+    else:  # столбцы (вертикальные)
+        n = max(ncat, 1)
+        group_w = plot_rect.width() / n
+        bar_w = group_w * 0.78 / max(len(series), 1)
+        step = 1
+        if n > 10:
+            step = math.ceil(n / 10)
+        for ci in range(n):
+            gx = plot_rect.left() + group_w * ci + (group_w - bar_w * len(series)) / 2
+            cumulative = 0.0
+            for si, s in enumerate(series):
+                v = s["values"][ci] if ci < len(s["values"]) else 0.0
+                y_bottom = value_pos(cumulative if is_stacked else 0.0)
+                y_top = value_pos(cumulative + v if is_stacked else v)
+                x = gx + si * bar_w
+                painter.setPen(QColor(255, 255, 255))
+                painter.setBrush(QBrush(series_colors[si]))
+                painter.drawRect(int(x), int(min(y_top, y_bottom)),
+                                 int(max(1.0, bar_w * 0.86)), int(max(1.0, abs(y_bottom - y_top))))
+                if is_stacked:
+                    cumulative += v
+                if has_data_labels:
+                    draw_centered(_fmt_num(v), x + bar_w * 0.43, min(y_top, y_bottom) - 7 * scale, 9)
+            if ci % step == 0:
+                cat_label(ci, plot_rect.left() + group_w * (ci + 0.5),
+                          plot_rect.bottom() + 12 * scale, group_w * 0.95)
+
+    if has_legend:
+        draw_legend([(series_colors[i], s["name"] or f"Ряд {i + 1}") for i, s in enumerate(series)])
+
+
 def _draw_connector(painter, shape, scale, theme=None) -> bool:
     try:
         x1, y1 = _pt(shape.begin_x) * scale, _pt(shape.begin_y) * scale
@@ -852,6 +1901,51 @@ def _draw_connector(painter, shape, scale, theme=None) -> bool:
     painter.setPen(_pen_for(shape, scale, theme))
     painter.drawLine(x1, y1, x2, y2)
     return True
+
+
+def _shape_effects(sp_pr, theme) -> dict:
+    """Тень (outerShdw) и свечение (glow) из a:effectLst в spPr.
+
+    Тень: (dx_pt, dy_pt, blur_pt, QColor); свечение: (rad_pt, QColor).
+    Размытие тени при отрисовке имитируется несколькими проходами.
+    """
+    import math
+
+    from PySide6.QtGui import QColor
+
+    result: dict = {"shadow": None, "glow": None}
+    if sp_pr is None:
+        return result
+    try:
+        from pptx.oxml.ns import qn
+
+        effect_lst = sp_pr.find(qn("a:effectLst"))
+    except Exception:  # noqa: BLE001
+        return result
+    if effect_lst is None:
+        return result
+    for child in effect_lst:
+        tag = _local(child.tag)
+        try:
+            if tag == "outerShdw":
+                dist = int(child.get("dist") or 0) / EMU_PER_PT
+                direction = int(child.get("dir") or 5400000) / 60000.0
+                blur = int(child.get("blurRad") or 0) / EMU_PER_PT
+                color = _resolve_color_elem(_color_child(child), theme)
+                if color is None:
+                    color = QColor(0, 0, 0, 110)
+                elif color.alpha() >= 255:
+                    color.setAlpha(110)
+                rad = math.radians(direction)
+                result["shadow"] = (dist * math.cos(rad), dist * math.sin(rad), blur, color)
+            elif tag == "glow":
+                rad_pt = int(child.get("rad") or 0) / EMU_PER_PT
+                color = _resolve_color_elem(_color_child(child), theme)
+                if color is not None and rad_pt > 0:
+                    result["glow"] = (rad_pt, color)
+        except (TypeError, ValueError):
+            continue
+    return result
 
 
 def _placeholder_idx(shape) -> int | None:
@@ -865,7 +1959,7 @@ def _placeholder_idx(shape) -> int | None:
 
 def _draw_shape(painter, shape, scale, ctx=None) -> None:
     from PySide6.QtCore import QRectF, Qt
-    from PySide6.QtGui import QTransform
+    from PySide6.QtGui import QBrush, QColor, QPen, QTransform
 
     theme = (ctx or {}).get("theme")
     try:
@@ -918,10 +2012,13 @@ def _draw_shape(painter, shape, scale, ctx=None) -> None:
         return
 
     if getattr(shape, "has_table", False):
-        _draw_table(painter, shape, rect, scale, theme)
+        _draw_table(painter, shape, rect, scale, theme, (ctx or {}).get("table_styles"))
         return
     if shape_type == MSO_SHAPE_TYPE.PICTURE:
         _draw_picture(painter, shape, rect)
+        return
+    if getattr(shape, "has_chart", False):
+        _draw_chart(painter, shape, rect, scale, ctx)
         return
 
     path = _shape_path(shape, rect)
@@ -932,6 +2029,27 @@ def _draw_shape(painter, shape, scale, ctx=None) -> None:
         part = shape.part
     except Exception:  # noqa: BLE001
         pass
+    # Свечение и тень — под заливкой фигуры.
+    effects = _shape_effects(sp_pr, theme)
+    glow = effects.get("glow")
+    if glow is not None:
+        rad_pt, glow_color = glow
+        soft = QColor(glow_color)
+        soft.setAlphaF(min(1.0, soft.alphaF() * 0.55))
+        glow_pen = QPen(QBrush(soft), max(1.0, rad_pt * 2 * scale))
+        painter.strokePath(path, glow_pen)
+    shadow = effects.get("shadow")
+    if shadow is not None:
+        dx_pt, dy_pt, blur_pt, shadow_color = shadow
+        # Мягкий радиент тени: 10 полупрозрачных проходов со сдвигом и
+        # растущей непрозрачностью ближе к фигуре (имитация blurRad).
+        steps = 10
+        for step in range(steps):
+            frac = (step + 1) / steps
+            soft = QColor(shadow_color)
+            soft.setAlphaF(max(0.0, min(1.0, shadow_color.alphaF() * (0.10 + 0.22 * frac))))
+            painter.fillPath(
+                path.translated(dx_pt * scale * frac, dy_pt * scale * frac), QBrush(soft))
     brush = _fill_brush(sp_pr, theme, rect, scale, part) if sp_pr is not None else None
     fill_color = None
     if brush is not None:
@@ -959,7 +2077,11 @@ def _draw_shape(painter, shape, scale, ctx=None) -> None:
             if inherited is not None:
                 text_frame = inherited
         default = _qcolor_from_rgb((255, 255, 255)) if _is_dark(fill_color) else _qcolor_from_rgb((0, 0, 0))
-        _draw_text_frame(painter, text_frame, rect, scale, default, theme)
+        _draw_text_frame(
+            painter, text_frame, rect, scale, default, theme,
+            style_levels=_shape_style_levels(shape, ctx),
+            theme_fonts=(ctx or {}).get("theme_fonts"),
+        )
 
 
 def _background_brush(slide_like, theme, rect, scale):
@@ -1039,6 +2161,8 @@ def render_pptx_slides(path: Path, output_dir: Path, target_width: int = 3840) -
     scale = canvas_w / slide_w_pt
     output_dir.mkdir(parents=True, exist_ok=True)
     theme = _theme_colors(path)
+    theme_fonts = _theme_fonts(path)
+    table_styles = _theme_table_styles(path)
     canvas_rect = QRectF(0, 0, canvas_w, canvas_h)
 
     rendered: list[Path] = []
@@ -1055,7 +2179,14 @@ def render_pptx_slides(path: Path, output_dir: Path, target_width: int = 3840) -
             master = layout.slide_master if layout is not None else None
         except Exception:  # noqa: BLE001
             layout, master = None, None
-        ctx = {"theme": theme, "ph_texts": _inherited_placeholder_texts(layout, master)}
+        ctx = {
+            "theme": theme,
+            "ph_texts": _inherited_placeholder_texts(layout, master),
+            "theme_fonts": theme_fonts,
+            "tx_styles": _master_tx_styles(master),
+            "layout_lst": _layout_level_styles(layout),
+            "table_styles": table_styles,
+        }
         try:
             # Фон: слайд -> макет -> мастер.
             bg_brush = None
