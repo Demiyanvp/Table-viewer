@@ -84,8 +84,8 @@ def _png_bytes(rgb=(200, 40, 40)) -> bytes:
 
 
 class VersionCliTests(unittest.TestCase):
-    def test_version_is_1_0_6(self):
-        self.assertEqual(tableviewer.__version__, "1.0.6")
+    def test_version_is_1_0_7(self):
+        self.assertEqual(tableviewer.__version__, "1.0.7")
 
     def test_parse_cli(self):
         self.assertEqual(parse_cli(["--help"]), ("help", []))
@@ -99,7 +99,7 @@ class VersionCliTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONIOENCODING"] = "utf-8"
-        for args, needle in ((["--version"], "1.0.6"), (["--help"], "Использование")):
+        for args, needle in ((["--version"], "1.0.7"), (["--help"], "Использование")):
             proc = subprocess.run(
                 [sys.executable, "-m", "tableviewer", *args],
                 cwd=ROOT, env=env, capture_output=True, timeout=60,
@@ -315,6 +315,29 @@ class OfficeFallbackTests(TempDirTestCase):
         self.assertIn("75.0%", plain)          # процент по формату ячейки
         self.assertIn("28.12.2026", plain)     # дата по формату dd.mm.yyyy
 
+    def test_pptx_chart_text(self):
+        """Текст диаграммы попадает в поисковый слой, а не «[диаграмма]»."""
+        try:
+            from pptx import Presentation
+            from pptx.chart.data import ChartData
+            from pptx.enum.chart import XL_CHART_TYPE
+            from pptx.util import Inches
+        except ImportError:
+            self.skipTest("python-pptx не установлен")
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        cd = ChartData()
+        cd.categories = ["Янв", "Фев"]
+        cd.add_series("Продажи", (4, 7))
+        slide.shapes.add_chart(
+            XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(6), Inches(4), cd)
+        path = self.dir / "chart.pptx"
+        prs.save(str(path))
+        text = "\n".join(t for _l, t in fallback.pptx_pages(path))
+        self.assertIn("Продажи", text)
+        self.assertIn("Янв", text)
+        self.assertIn("7", text)
+
     def test_load_document_pptx_end_to_end(self):
         # Работает с LibreOffice (конвертация) и без него (встроенный разбор).
         try:
@@ -415,7 +438,7 @@ class InstallerScriptTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn('Source: "..\\dist\\TableViewer.exe"', text)
         self.assertIn("TableViewer-Setup-{#AppVersion}", text)
-        self.assertIn('AppVersion "1.0.6"', text)  # fallback-значение совпадает с версией пакета
+        self.assertIn('AppVersion "1.0.7"', text)  # fallback-значение совпадает с версией пакета
         self.assertIn("TableViewer.Document", text)  # регистрация ассоциаций файлов
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("TableViewer-Setup-", workflow)
@@ -625,6 +648,123 @@ class PptxRenderTests(TempDirTestCase):
             # freeform-треугольник: внутри — зелёный, снаружи — фон слайда
             self.assertEqual(px[int(3840 * 0.76), int(2160 * 0.20)][:3], (39, 174, 96))
             self.assertEqual(px[int(3840 * 0.66), int(2160 * 0.26)][:3], (22, 43, 82))
+
+    def test_pptx_master_styles_chart_table_shadow(self) -> None:
+        """Стили мастера (размер/маркеры), диаграммы, стиль таблицы, тень."""
+        _ensure_app()
+        from PIL import Image as PILImage
+        from pptx import Presentation
+        from pptx.chart.data import ChartData
+        from pptx.dml.color import RGBColor
+        from pptx.enum.chart import XL_CHART_TYPE
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.oxml import parse_xml
+        from pptx.oxml.ns import qn
+        from pptx.util import Inches
+
+        prs = Presentation()
+        prs.slide_width = Inches(13.333)
+        prs.slide_height = Inches(7.5)
+        # Слайд 1: заголовок и пункты только из стилей мастера (44pt/32pt + буллеты).
+        s1 = prs.slides.add_slide(prs.slide_layouts[1])
+        s1.shapes.title.text_frame.text = "Заголовок из мастера"
+        body_tf = s1.placeholders[1].text_frame
+        body_tf.paragraphs[0].text = "Первый пункт списка"
+        body_tf.add_paragraph().text = "Второй пункт списка"
+        # Слайд 2: столбчатая диаграмма (2 ряда) и круговая.
+        s2 = prs.slides.add_slide(prs.slide_layouts[6])
+        cd = ChartData()
+        cd.categories = ["Янв", "Фев", "Мар"]
+        cd.add_series("Продажи", (4, 7, 5))
+        cd.add_series("Затраты", (2, 3, 6))
+        s2.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0.5), Inches(0.4), Inches(7), Inches(6.5), cd)
+        cd2 = ChartData()
+        cd2.categories = ["A", "B", "C", "D"]
+        cd2.add_series("Доли", (5, 3, 2, 1))
+        s2.shapes.add_chart(XL_CHART_TYPE.PIE, Inches(7.8), Inches(1.2), Inches(5), Inches(5), cd2)
+        # Слайд 3: таблица дефолтным стилем + красная фигура с тенью вниз.
+        s3 = prs.slides.add_slide(prs.slide_layouts[6])
+        tbl = s3.shapes.add_table(3, 2, Inches(0.7), Inches(0.7), Inches(7), Inches(2.4)).table
+        for r, row in enumerate((("Параметр", "Значение"), ("Скорость", "300"), ("Температура", "-5"))):
+            for c, val in enumerate(row):
+                tbl.cell(r, c).text = val
+        shape = s3.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(1), Inches(3.5), Inches(2), Inches(1))
+        shape.fill.solid()
+        shape.fill.fore_color.rgb = RGBColor(0xC0, 0x39, 0x2B)
+        shape.line.fill.background()
+        effect = parse_xml(
+            '<a:effectLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<a:outerShdw blurRad="50800" dist="381000" dir="5400000" algn="ctr" rotWithShape="0">'
+            '<a:srgbClr val="000000"><a:alpha val="45000"/></a:srgbClr>'
+            "</a:outerShdw></a:effectLst>"
+        )
+        ln = shape.element.spPr.find(qn("a:ln"))
+        if ln is not None:
+            ln.addnext(effect)
+        else:
+            shape.element.spPr.append(effect)
+        path = self.dir / "quality2.pptx"
+        prs.save(str(path))
+
+        from tableviewer.pptx_render import render_pptx_slides
+
+        rendered = render_pptx_slides(path, self.dir / "out2")
+        self.assertIsNotNone(rendered)
+        self.assertEqual(len(rendered), 3)
+
+        def ix(v):  # дюймы -> пикселы 3840x2160
+            return int(v / 13.333 * 3840)
+
+        def iy(v):
+            return int(v / 7.5 * 2160)
+
+        def near(px, target, tol=35):
+            return all(abs(int(a) - int(b)) <= tol for a, b in zip(px[:3], target))
+
+        with PILImage.open(rendered[0]) as img:
+            px = img.load()
+            # Заголовок мастер-стиля 44pt: тёмные строки занимают >100px по высоте.
+            rows = [y for y in range(0, iy(1.6), 2)
+                    if any(sum(px[x, y][:3]) < 300 for x in range(ix(4), ix(9.4), 4))]
+            self.assertTrue(rows)
+            self.assertGreater(max(rows) - min(rows), 100)
+            # Маркеры списка из bodyStyle: тёмные точки левее текста абзацев.
+            bullet_ink = 0
+            for y in range(iy(2.2), iy(4.6), 2):
+                for x in range(ix(0.8), ix(1.35), 2):
+                    if sum(px[x, y][:3]) < 300:
+                        bullet_ink += 1
+            self.assertGreater(bullet_ink, 100)
+
+        with PILImage.open(rendered[1]) as img:
+            px = img.load()
+
+            def count_near(box, target):
+                x0, y0, x1, y1 = box
+                n = 0
+                for y in range(y0, y1, 6):
+                    for x in range(x0, x1, 6):
+                        if near(px[x, y], target):
+                            n += 1
+                return n
+
+            chart_box = (ix(0.6), iy(0.5), ix(7.4), iy(6.8))
+            self.assertGreater(count_near(chart_box, (0x4F, 0x81, 0xBD)), 1000)  # accent1, ряд 1
+            self.assertGreater(count_near(chart_box, (0xC0, 0x50, 0x4D)), 1000)  # accent2, ряд 2
+            pie_box = (ix(8.2), iy(1.6), ix(12.6), iy(5.8))
+            self.assertGreater(count_near(pie_box, (0x9B, 0xBB, 0x59)), 300)     # accent3, 3-й сектор
+
+        with PILImage.open(rendered[2]) as img:
+            px = img.load()
+            header = px[ix(3.9), iy(0.95)][:3]  # шапка: accent1, затемнённая стилем таблицы
+            self.assertGreater(header[2], header[0] + 25)
+            self.assertTrue(25 <= header[0] <= 75, header)
+            band = px[ix(3.5), iy(1.95)][:3]    # полосатая строка: светлый оттенок
+            self.assertGreater(band[2], band[0])
+            self.assertGreater(band[0], 170)
+            shadow = px[ix(2.0), iy(4.72)][:3]  # под фигурой: серая тень на белом
+            self.assertTrue(80 <= shadow[0] <= 215, shadow)
+            self.assertLess(max(shadow) - min(shadow), 12)
 
 
 class GuiSmokeTests(TempDirTestCase):

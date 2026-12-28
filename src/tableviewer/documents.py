@@ -546,8 +546,8 @@ def _try_render_pptx(path: Path, cache: CacheManager, reason: str | None) -> Doc
     if reason:
         warnings.append(
             f"LibreOffice недоступен/не сконвертировал файл: {reason}. "
-            "Показан встроенный рендер слайдов (приближение без LibreOffice: "
-            "нет точных шрифтов, диаграмм и сложных эффектов)."
+            "Показан встроенный рендер слайдов: без LibreOffice внешний вид "
+            "может слегка отличаться от оригинала (шрифты, диаграммы, эффекты)."
         )
     return Document(
         path=path,
